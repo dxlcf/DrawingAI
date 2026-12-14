@@ -1,6 +1,10 @@
 import 'dotenv/config';
-import dns from 'dns/promises';
-import net from 'net';
+import { analyzeBaseline, drawingPrompt, baseSystemInstruction, normalizeExtraction } from './server/extraction.ts';
+import { analyzeDwg } from './server/agent.ts';
+import { CadError, checkCad, convertDwg, parseDwg } from './server/cad.ts';
+import { Progress } from './server/progress.ts';
+import { resultSummary, formatBytes } from './src/lib/progress.ts';
+import { validateExternalApiUrl, resolveOpenAiConfig, callOpenAiCompatibleChat, extractJsonObject, type CustomLlmConfig, type OpenAiChatMessage } from './server/model.ts';
 import express from 'express';
 import type { Request, Response } from 'express';
 import multer from 'multer';
@@ -14,13 +18,6 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
-
-interface CustomLlmConfig {
-  provider?: 'builtin_gemini' | 'openai_compatible';
-  baseUrl?: string;
-  apiKey?: string;
-  modelName?: string;
-}
 
 // Shared Gemini client (server-side only, with mandatory telemetry User-Agent)
 function getGeminiClient(): GoogleGenAI {
@@ -36,240 +33,6 @@ function getGeminiClient(): GoogleGenAI {
       },
     },
   });
-}
-
-// ---------- Outbound URL validation (blocks loopback, private, and link-local/metadata ranges) ----------
-function isPrivateOrReservedIp(ip: string): boolean {
-  const family = net.isIP(ip);
-  if (family === 4) {
-    const parts = ip.split('.').map(Number);
-    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
-    const [a, b] = parts;
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true; // link-local & cloud metadata
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
-    if (a >= 224) return true; // multicast/reserved
-    return false;
-  }
-  if (family === 6) {
-    const lower = ip.toLowerCase();
-    if (lower === '::1' || lower === '::') return true;
-    if (lower.startsWith('fc') || lower.startsWith('fd')) return true; // unique local
-    if (lower.startsWith('fe80:') || lower.startsWith('ff')) return true; // link-local / multicast
-    if (lower.startsWith('::ffff:')) {
-      return isPrivateOrReservedIp(lower.slice(7));
-    }
-    return false;
-  }
-  return true;
-}
-
-async function validateExternalApiUrl(rawUrl: string): Promise<URL> {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) {
-    throw new Error('请填写有效的 API Base URL。');
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    throw new Error('API Base URL 格式无效，请填写完整的 http(s):// 地址。');
-  }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new Error('仅支持 http:// 或 https:// 协议的 API 地址。');
-  }
-  if (parsed.username || parsed.password) {
-    throw new Error('URL 中不允许包含内嵌认证信息，请使用独立的 API Key 字段。');
-  }
-
-  const host = parsed.hostname.toLowerCase();
-  if (
-    host === 'localhost' ||
-    host.endsWith('.localhost') ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal')
-  ) {
-    throw new Error('出于网络安全限制，不允许请求本机或内网保留域名地址。');
-  }
-
-  if (net.isIP(host)) {
-    if (isPrivateOrReservedIp(host)) {
-      throw new Error('出于网络安全限制，不允许请求私有网段、环回或元数据 IP 地址。');
-    }
-    return parsed;
-  }
-
-  try {
-    const addresses = await dns.lookup(host, { all: true });
-    if (!addresses.length || addresses.some((a) => isPrivateOrReservedIp(a.address))) {
-      throw new Error('目标域名解析至受限私有网络地址，请求已被拒绝。');
-    }
-  } catch (err) {
-    if (err instanceof Error && err.message.includes('受限私有网络')) {
-      throw err;
-    }
-    throw new Error(`无法解析目标 API 域名 (${host})，请检查 URL 拼写是否正确。`);
-  }
-
-  return parsed;
-}
-
-function buildChatCompletionsEndpoint(baseUrl: URL): string {
-  const cleanHref = baseUrl.toString().replace(/\/+$/, '');
-  if (cleanHref.endsWith('/chat/completions')) {
-    return cleanHref;
-  }
-  return `${cleanHref}/chat/completions`;
-}
-
-// ---------- OpenAI-Compatible Chat Completions Client ----------
-type OpenAiMessageContent =
-  | string
-  | Array<
-      | { type: 'text'; text: string }
-      | { type: 'image_url'; image_url: { url: string; detail?: 'high' | 'low' | 'auto' } }
-    >;
-
-interface OpenAiChatMessage {
-  role: 'system' | 'user' | 'assistant';
-  content: OpenAiMessageContent;
-}
-
-async function callOpenAiCompatibleChat(options: {
-  baseUrl: string;
-  apiKey: string;
-  modelName: string;
-  messages: OpenAiChatMessage[];
-  expectJson?: boolean;
-  maxTokens?: number;
-}): Promise<string> {
-  const validatedUrl = await validateExternalApiUrl(options.baseUrl);
-  const endpoint = buildChatCompletionsEndpoint(validatedUrl);
-  const model = options.modelName.trim();
-  const apiKey = options.apiKey.trim();
-
-  if (!model) {
-    throw new Error('请先在系统设置中填写 Model Name（模型名称）。');
-  }
-  if (!apiKey) {
-    throw new Error('请先在系统设置中填写对应模型的 API Key。');
-  }
-
-  const doRequest = async (withJsonMode: boolean) => {
-    const body: Record<string, unknown> = {
-      model,
-      messages: options.messages,
-    };
-    if (withJsonMode) {
-      body.response_format = { type: 'json_object' };
-    }
-    if (typeof options.maxTokens === 'number') {
-      body.max_tokens = options.maxTokens;
-    }
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 120_000);
-    try {
-      const resp = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify(body),
-        redirect: 'error',
-        signal: controller.signal,
-      });
-
-      const rawText = await resp.text();
-      if (!resp.ok) {
-        let detail = rawText.slice(0, 300);
-        try {
-          const errObj = JSON.parse(rawText);
-          detail = errObj?.error?.message || errObj?.message || detail;
-        } catch {
-          // keep text slice
-        }
-        return { ok: false as const, status: resp.status, detail };
-      }
-
-      const data = JSON.parse(rawText);
-      const choice = data?.choices?.[0]?.message?.content;
-      let content = '';
-      if (typeof choice === 'string') {
-        content = choice;
-      } else if (Array.isArray(choice)) {
-        content = choice
-          .map((part: { type?: string; text?: string }) => (typeof part?.text === 'string' ? part.text : ''))
-          .join('');
-      }
-      return { ok: true as const, content: content.trim() };
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-
-  let result = await doRequest(Boolean(options.expectJson));
-
-  // Some OpenAI-compatible gateways/VL models do not support response_format: json_object -> retry once without it
-  if (!result.ok && options.expectJson && result.status === 400) {
-    const lowerDetail = result.detail.toLowerCase();
-    if (lowerDetail.includes('response_format') || lowerDetail.includes('json_object') || lowerDetail.includes('unsupported')) {
-      result = await doRequest(false);
-    }
-  }
-
-  if (!result.ok) {
-    if (result.status === 401 || result.status === 403) {
-      throw new Error(`自定义模型接口鉴权失败 (HTTP ${result.status})，请检查 API Key 是否有效：${result.detail}`);
-    }
-    if (result.status === 404) {
-      throw new Error(`自定义模型接口路径或模型名称不存在 (HTTP 404)，请核对 Base URL 与 Model Name：${result.detail}`);
-    }
-    if (result.status === 429) {
-      throw new Error(`自定义模型接口触发限流或配额不足 (HTTP 429)：${result.detail}`);
-    }
-    throw new Error(`自定义模型接口返回错误 (HTTP ${result.status})：${result.detail}`);
-  }
-
-  return result.content;
-}
-
-function extractJsonObject(rawText: string): Record<string, unknown> {
-  const trimmed = rawText.trim();
-  // Strip markdown code fences if present
-  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fenceMatch ? fenceMatch[1].trim() : trimmed;
-  try {
-    return JSON.parse(candidate) as Record<string, unknown>;
-  } catch {
-    const firstBrace = candidate.indexOf('{');
-    const lastBrace = candidate.lastIndexOf('}');
-    if (firstBrace !== -1 && lastBrace > firstBrace) {
-      return JSON.parse(candidate.slice(firstBrace, lastBrace + 1)) as Record<string, unknown>;
-    }
-    throw new Error('模型返回内容不是合法的 JSON 结构，请确认所选模型支持图像理解与 JSON 输出。');
-  }
-}
-
-function resolveOpenAiConfig(llmConfig?: CustomLlmConfig): {
-  useOpenAi: boolean;
-  baseUrl: string;
-  apiKey: string;
-  modelName: string;
-} {
-  const mode = llmConfig?.provider;
-  if (mode === 'openai_compatible') {
-    return {
-      useOpenAi: true,
-      baseUrl: llmConfig?.baseUrl?.trim() || process.env.OPENAI_BASE_URL?.trim() || '',
-      apiKey: llmConfig?.apiKey?.trim() || process.env.OPENAI_API_KEY?.trim() || '',
-      modelName: llmConfig?.modelName?.trim() || process.env.OPENAI_MODEL_NAME?.trim() || '',
-    };
-  }
-  return { useOpenAi: false, baseUrl: '', apiKey: '', modelName: '' };
 }
 
 // ---------- Gemini Structured Extraction Schema ----------
@@ -448,230 +211,8 @@ const DRAWING_EXTRACTION_SCHEMA: Schema = {
   ],
 };
 
-const OPENAI_JSON_STRUCTURE_GUIDE = `
-请严格仅输出一个合法的 JSON 对象（不要输出额外解释文字），必须严格符合以下 JSON 结构：
-{
-  "layout_regions": [
-    {
-      "label": "宏观区域名称如 主视图、设计数据表、管口表、明细栏、标题栏、技术要求区",
-      "region_type": "标题栏|明细栏|工程附表|技术要求区|视图区|独立说明区",
-      "box_2d": [ymin, xmin, ymax, xmax]
-    }
-  ],
-  "title_block": {
-    "part_number": "图号/代号",
-    "part_name": "图纸/零件/设备或装配体名称",
-    "material": "材料牌号",
-    "version": "版本号",
-    "scale": "比例",
-    "designer": "设计者",
-    "sheet_size": "图幅如A3"
-  },
-  "bom_items": [
-    {
-      "seq": "1",
-      "part_number": "子件图号或国标代号",
-      "name": "子件名称",
-      "material": "材料",
-      "quantity": 1,
-      "unit_weight": "单重如2.4kg",
-      "notes": "备注"
-    }
-  ],
-  "other_tables": [
-    {
-      "table_name": "如 设计数据表、管口表、参数表、端子表",
-      "table_type": "设计数据表|管口表|参数表|修订记录表|端子表|其他表格",
-      "headers": ["列1", "列2"],
-      "rows": [["值1", "值2"]],
-      "box_2d": [ymin, xmin, ymax, xmax]
-    }
-  ],
-  "technical_requirements": ["1. 技术要求全文..."],
-  "standalone_texts": [
-    {
-      "text": "仅限与具体视图无关的图框外说明、通用附注、标准声明",
-      "type": "通用附注|图框标注|标准声明|图签说明",
-      "box_2d": [ymin, xmin, ymax, xmax]
-    }
-  ],
-  "semantic_dimensions": [
-    {
-      "semantic_key": "视图区语义键名（含尺寸/公差/粗糙度/形位公差/基准/视图标识/引线注释）",
-      "value": "原始标注值或视图文本，如 Φ45k6、A-A 剖视、法兰接管焊接接头详图",
-      "numeric_value": 45,
-      "unit": "mm",
-      "category": "尺寸|公差|粗糙度|形位公差|基准|视图标识|引线注释",
-      "confidence": 0.95,
-      "box_2d": [ymin, xmin, ymax, xmax]
-    }
-  ],
-  "flags": {
-    "drawing_category": ["设备总图", "压力容器/过滤设备"],
-    "material_tags": ["304不锈钢"],
-    "process_and_precision_flags": ["NB/T47003.1", "需射线探伤"],
-    "summary": "100字以内的工程语义摘要"
-  }
-}
-注意：box_2d 必须为 [ymin, xmin, ymax, xmax] 归一化 0-1000 整数坐标数组。`;
-
-function normalizeBox2d(box: unknown): [number, number, number, number] {
-  if (!Array.isArray(box) || box.length < 4) {
-    return [0, 0, 0, 0];
-  }
-  const nums = box.slice(0, 4).map((v) => {
-    const n = Number(v);
-    if (!Number.isFinite(n)) return 0;
-    return Math.max(0, Math.min(1000, Math.round(n)));
-  });
-  const ymin = Math.min(nums[0], nums[2]);
-  const ymax = Math.max(nums[0], nums[2]);
-  const xmin = Math.min(nums[1], nums[3]);
-  const xmax = Math.max(nums[1], nums[3]);
-  return [ymin, xmin, ymax, xmax];
-}
-
-function normalizeCategory(
-  raw: string
-): '尺寸' | '公差' | '粗糙度' | '形位公差' | '基准' | '视图标识' | '引线注释' {
-  const s = String(raw || '').trim();
-  if (s.includes('视图') || s.includes('剖视') || s.includes('详图') || s.includes('放大')) return '视图标识';
-  if (s.includes('引线') || s.includes('注释') || s.includes('管口') || s.includes('焊缝')) return '引线注释';
-  if (s.includes('形位')) return '形位公差';
-  if (s.includes('粗糙')) return '粗糙度';
-  if (s.includes('公差')) return '公差';
-  if (s.includes('基准')) return '基准';
-  return '尺寸';
-}
-
-function normalizeRegionType(
-  raw: string
-): '标题栏' | '明细栏' | '工程附表' | '技术要求区' | '视图区' | '独立说明区' {
-  const s = String(raw || '').trim();
-  if (s.includes('标题')) return '标题栏';
-  if (s.includes('明细') || s.toUpperCase().includes('BOM')) return '明细栏';
-  if (s.includes('附表') || s.includes('数据表') || s.includes('管口') || s.includes('参数表') || s.includes('表')) return '工程附表';
-  if (s.includes('技术要求')) return '技术要求区';
-  if (s.includes('说明') || s.includes('附注')) return '独立说明区';
-  return '视图区';
-}
-
-function normalizeExtraction(parsed: Record<string, unknown>) {
-  const tb = (parsed?.title_block as Record<string, unknown>) || {};
-  const fl = (parsed?.flags as Record<string, unknown>) || {};
-  const rawDrawingCategory = Array.isArray(fl.drawing_category)
-    ? fl.drawing_category
-    : Array.isArray(fl.part_category)
-    ? fl.part_category
-    : [];
-
-  return {
-    layout_regions: Array.isArray(parsed?.layout_regions)
-      ? parsed.layout_regions.map((reg: Record<string, unknown>, idx: number) => ({
-          id: `lay-${Date.now()}-${idx}`,
-          label: String(reg?.label ?? `版面区域 ${idx + 1}`),
-          region_type: normalizeRegionType(String(reg?.region_type ?? '视图区')),
-          box_2d: normalizeBox2d(reg?.box_2d),
-        }))
-      : [],
-    title_block: {
-      part_number: String(tb.part_number ?? ''),
-      part_name: String(tb.part_name ?? ''),
-      material: String(tb.material ?? ''),
-      version: String(tb.version ?? ''),
-      scale: String(tb.scale ?? ''),
-      designer: String(tb.designer ?? ''),
-      sheet_size: String(tb.sheet_size ?? ''),
-    },
-    bom_items: Array.isArray(parsed?.bom_items)
-      ? parsed.bom_items.map((item: Record<string, unknown>, idx: number) => ({
-          id: `bom-${Date.now()}-${idx}`,
-          seq: String(item?.seq ?? idx + 1),
-          part_number: String(item?.part_number ?? ''),
-          name: String(item?.name ?? ''),
-          material: String(item?.material ?? ''),
-          quantity: Number.isFinite(Number(item?.quantity)) ? Number(item?.quantity) : 1,
-          unit_weight: String(item?.unit_weight ?? ''),
-          notes: String(item?.notes ?? ''),
-        }))
-      : [],
-    other_tables: Array.isArray(parsed?.other_tables)
-      ? parsed.other_tables.map((tbl: Record<string, unknown>, idx: number) => {
-          const headers = Array.isArray(tbl?.headers)
-            ? tbl.headers.map((h: unknown) => String(h ?? ''))
-            : [];
-          const rows = Array.isArray(tbl?.rows)
-            ? tbl.rows.map((r: unknown) =>
-                Array.isArray(r) ? r.map((c: unknown) => String(c ?? '')) : [String(r ?? '')]
-              )
-            : [];
-          return {
-            id: `tbl-${Date.now()}-${idx}`,
-            table_name: String(tbl?.table_name ?? `工程附表 ${idx + 1}`),
-            table_type: String(tbl?.table_type ?? '参数表'),
-            headers,
-            rows,
-            box_2d: tbl?.box_2d ? normalizeBox2d(tbl.box_2d) : undefined,
-          };
-        })
-      : [],
-    technical_requirements: Array.isArray(parsed?.technical_requirements)
-      ? parsed.technical_requirements.map((t: unknown) => String(t))
-      : [],
-    standalone_texts: Array.isArray(parsed?.standalone_texts)
-      ? parsed.standalone_texts.map((item: Record<string, unknown>, idx: number) => ({
-          id: `txt-${Date.now()}-${idx}`,
-          text: String(item?.text ?? ''),
-          type: String(item?.type ?? '通用附注'),
-          box_2d: normalizeBox2d(item?.box_2d),
-        }))
-      : [],
-    semantic_dimensions: Array.isArray(parsed?.semantic_dimensions)
-      ? parsed.semantic_dimensions.map((item: Record<string, unknown>, idx: number) => {
-          const category = normalizeCategory(String(item?.category ?? '尺寸'));
-          const isPureTextCat = category === '视图标识' || category === '引线注释' || category === '基准';
-          const numRaw = item?.numeric_value;
-          const numericVal =
-            !isPureTextCat &&
-            numRaw !== null &&
-            numRaw !== undefined &&
-            numRaw !== '' &&
-            Number.isFinite(Number(numRaw))
-              ? Number(numRaw)
-              : !isPureTextCat
-              ? null
-              : numRaw !== null && numRaw !== undefined && Number(numRaw) !== 0 && Number.isFinite(Number(numRaw))
-              ? Number(numRaw)
-              : null;
-          return {
-            id: `dim-${Date.now()}-${idx}`,
-            semantic_key: String(item?.semantic_key ?? `视图区标注 ${idx + 1}`),
-            value: String(item?.value ?? ''),
-            numeric_value: numericVal,
-            unit: String(item?.unit ?? ''),
-            category,
-            confidence: Math.max(
-              0,
-              Math.min(1, Number.isFinite(Number(item?.confidence)) ? Number(item?.confidence) : 0.85)
-            ),
-            box_2d: normalizeBox2d(item?.box_2d),
-          };
-        })
-      : [],
-    flags: {
-      drawing_category: rawDrawingCategory.map((s: unknown) => String(s)),
-      material_tags: Array.isArray(fl.material_tags)
-        ? fl.material_tags.map((s: unknown) => String(s))
-        : [],
-      process_and_precision_flags: Array.isArray(fl.process_and_precision_flags)
-        ? fl.process_and_precision_flags.map((s: unknown) => String(s))
-        : [],
-      summary: String(fl.summary ?? ''),
-    },
-  };
-}
-
 function formatApiError(err: unknown): { status: number; message: string } {
+  if (err instanceof CadError) return { status: err.status, message: err.message };
   const raw = err instanceof Error ? err.message : String(err);
   if (raw === 'MISSING_GEMINI_API_KEY') {
     return {
@@ -707,12 +248,31 @@ function formatApiError(err: unknown): { status: number; message: string } {
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 50 * 1024 * 1024 },
+  limits: { fileSize: 50 * 1024 * 1024, files: 1, fields: 0 },
 });
+
+const receiveDwg: express.RequestHandler = (req, res, next) => {
+  upload.single('file')(req, res, (err) => {
+    if (err?.code === 'LIMIT_FILE_SIZE') {
+      res.status(413).json({ error: 'DWG 文件大小不能超过 50 MB。' });
+    } else if (err || !req.file) {
+      res.status(400).json({ error: '请通过 multipart/form-data 字段 file 上传一个 DWG。' });
+    } else if (!/^AC10\d{2}$/.test(req.file.buffer.toString('latin1', 0, 6))) {
+      res.status(400).json({ error: '无效的 DWG 文件头。' });
+    } else {
+      res.setHeader('Cache-Control', 'no-store');
+      next();
+    }
+  });
+};
 
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '35mb' }));
+
+  app.get('/api/ai/defaults', (_req, res) => {
+    res.json({ provider: resolveOpenAiConfig().useOpenAi ? 'openai_compatible' : 'builtin_gemini' });
+  });
 
   // 0. Test Custom OpenAI-Compatible Provider Connection
   app.post('/api/ai/test-provider', async (req: Request, res: Response) => {
@@ -763,10 +323,12 @@ async function startServer() {
 
   // 1. Multimodal Engineering Drawing Full-Element Extraction (Gemini OR OpenAI-Compatible)
   app.post('/api/ai/analyze-drawing', async (req: Request, res: Response) => {
+    const progress = new Progress(req, res);
     try {
-      const { imageBase64, mimeType, dxfTextContext, fileName, pageNumber, llmConfig } =
+      const { imageBase64, mimeType, dwgBase64, dxfTextContext, fileName, pageNumber, llmConfig } =
         req.body as {
           imageBase64?: string;
+          dwgBase64?: string;
           mimeType?: string;
           dxfTextContext?: string;
           fileName?: string;
@@ -779,105 +341,106 @@ async function startServer() {
         return;
       }
 
-      const cleanedBase64 = imageBase64.includes(',')
-        ? imageBase64.split(',')[1]
-        : imageBase64;
+      const cleanedBase64 = imageBase64.includes(',') ? imageBase64.split(',')[1] : imageBase64;
       const safeMime = mimeType && mimeType.startsWith('image/') ? mimeType : 'image/png';
 
-      const baseSystemInstruction = `你是资深跨专业工业工程图纸（机械、化工压力容器、电气原理图、工艺流程图、GB/T、ISO、ASME）AI全要素解析专家。
-请仔细阅读用户上传的工程图纸图像（以及可能附带的 DXF 矢量文本实体上下文），完整提取图纸上的所有工程要素，并严格按照 JSON Schema 输出中文结果。
-
-核心规范（必须严格区分“宏观版面解析”与“微观视图区标注”两层区域）：
-0. 【版面解析 layout_regions（宏观版面功能区分割）】：
-   - 将整张图纸划分为清晰的大区块边界框（box_2d），覆盖：各个独立视图区域（region_type: "视图区"，如 主视图、A-A剖视图、局部放大I、管口方位图、焊接接头详图）、标题栏（"标题栏"）、明细栏（"明细栏"）、每一张额外工程表格（"工程附表"，如 设计数据表、管口表、技术特性表）、技术要求文本块（"技术要求区"）以及图面独立附注区（"独立说明区"）。
-1. 【视图区语义标注 semantic_dimensions（微观标注层，最高优先级）】：
-   - 严禁输出“尺寸”、“外径”、“长度”、“粗糙度”、“文字”等泛泛且缺乏工程定位的键名！
-   - 必须结合对象名称、所在视图（主视图/剖视图/详图/局部放大/方位图）、几何方位与指向关系，赋予精准的工程语义键名。
-   - **所有与视图图形直接关联的文字**（例如视图标题/剖视名称如“A-A 剖视”、“局部放大 I (2:1)”、“法兰、接管焊接接头详图”，以及视图上的引线注释如“R1.5 越程槽”、管口/焊缝/方位角引出标注）**必须归入 semantic_dimensions**，并将 category 设为“视图标识”或“引线注释”，切勿放入 standalone_texts！
-   - 正例："主轴左端轴承配合段外径" -> "Φ45k6"（公差）；"轴颈配合段表面粗糙度" -> "Ra0.8"（粗糙度）；"输出轴键槽断面剖视标识" -> "A-A 剖视"（视图标识）；"法兰与接管焊接接头详图标题" -> "法兰、接管焊接接头详图"（视图标识）；"轴肩退刀越程槽引线说明" -> "R1.5 越程槽"（引线注释）。
-   - numeric_value 必须提取出可用于数值范围过滤的核心主数值（例如 Φ45k6 提取 45，Ra0.8 提取 0.8，120±0.1 提取 120，◎ Φ0.015 A 提取 0.015；纯文字视图标识/基准可填 0）。
-   - box_2d 必须为该标注在图像上的精确归一化坐标 [ymin, xmin, ymax, xmax]（整数范围 0-1000）。
-   - confidence 客观评估识别清晰度（清晰 0.90-0.99，轻微模糊或遮挡 0.55-0.74）。
-2. 【标题栏 title_block】：准确读取图号、名称、材料、版本、比例、设计者、图幅；未标注字段填空字符串 ""。
-3. 【明细栏 bom_items】：逐行提取明细栏 / 物料清单；无明细栏则返回 []。
-4. 【其他工程表格 other_tables】：工业图纸往往除标题栏和 BOM 外还包含重要附表（例如：设计数据表、管口表、技术特性表、焊接参数表、齿轮/花键参数表、电气端子接线表、修订变更表等）。请务必完整识别并按 table_name、table_type、headers、rows 与 box_2d 结构化提取每一张附表！若无其他表格则返回 []。
-5. 【技术要求 technical_requirements】：逐条提取技术要求区编号条款全文。
-6. 【独立说明 standalone_texts】：仅提取与具体视图无关的图面全局文字（如图框外围说明、第一角画法/制图标准声明、通用附注等）；与视图关联的标题和引线文字必须放入 semantic_dimensions。
-7. 【AI标签 flags】：
-   - drawing_category：准确标注图纸类型与专业分类（不限于机械零件，可为：零件图、装配图、设备总图、化工压力容器图、电气原理图、接线图、P&ID工艺流程图、钣金图、轴类零件等）。
-   - material_tags：材料、介质或核心电气/工艺规格标签。
-   - process_and_precision_flags：工艺、执行标准与精度标记。
-   - summary：100字以内的工程语义摘要，便于 RAG 检索。`;
-
-      let userPrompt = `请对这张工业工程图纸进行全要素深度解析。`;
-      if (fileName) {
-        userPrompt += `\n源文件名：${fileName}${pageNumber ? `（第 ${pageNumber} 页）` : ''}`;
-      }
-      if (dxfTextContext && dxfTextContext.trim().length > 0) {
-        const truncatedDxf = dxfTextContext.slice(0, 12000);
-        userPrompt += `\n\n以下为前端从 DXF 源文件直接提取的 TEXT/MTEXT/DIMENSION 矢量文本实体，请结合图纸视觉位置与该辅助文本交叉验证，确保文字、公差符号与图号零差错：\n---\n${truncatedDxf}\n---`;
-      }
-
       const openAiCfg = resolveOpenAiConfig(llmConfig);
-      let parsed: Record<string, unknown>;
-
       if (openAiCfg.useOpenAi) {
-        const dataUrl = `data:${safeMime};base64,${cleanedBase64}`;
-        const rawText = await callOpenAiCompatibleChat({
-          baseUrl: openAiCfg.baseUrl,
-          apiKey: openAiCfg.apiKey,
-          modelName: openAiCfg.modelName,
-          expectJson: true,
-          messages: [
-            {
-              role: 'system',
-              content: `${baseSystemInstruction}\n\n${OPENAI_JSON_STRUCTURE_GUIDE}`,
-            },
-            {
-              role: 'user',
-              content: [
-                { type: 'text', text: userPrompt },
-                {
-                  type: 'image_url',
-                  image_url: { url: dataUrl, detail: 'high' },
-                },
-              ],
-            },
-          ],
-        });
-        parsed = extractJsonObject(rawText);
+        const imageDataUrl = `data:${safeMime};base64,${cleanedBase64}`;
+        if (
+          dwgBase64 &&
+          (typeof dwgBase64 !== 'string' ||
+            !/^AC10\d{2}$/.test(Buffer.from(dwgBase64.slice(0, 8), 'base64').toString('ascii')))
+        ) {
+          res.status(400).json({ error: '无效的 DWG 文件头' });
+          return;
+        }
+        const cad = dwgBase64
+          ? await progress.run(
+              'entities',
+              '提取原始文字、尺寸与明细栏',
+              () => parseDwg(Buffer.from(dwgBase64, 'base64'), progress.signal),
+              (p) => ({
+                detail: `${p.texts.length} 条文字 · ${p.dimensions.length} 个尺寸 · ${p.bom.length} 行明细`,
+                output: [
+                  ['图幅', p.sheet],
+                  ...Object.entries(p.title),
+                  ['原始尺寸', p.dimensions.map((d) => d.text).join('、')],
+                  ['明细名称', p.bom.map((row) => row[2]).join('、')],
+                  ['管口明细', p.ports.length + ' 行'],
+                ] as [string, string][],
+              })
+            )
+          : null;
+        const extraction = cad
+          ? await analyzeDwg(cad, imageDataUrl, openAiCfg, undefined, progress)
+          : await analyzeBaseline(
+              { imageDataUrl, fileName, pageNumber, dxfTextContext },
+              openAiCfg,
+              undefined,
+              progress
+            );
+        if (progress.streaming) progress.finish({ type: 'result', extraction });
+        else res.json({ extraction });
+        return;
       } else {
-        const ai = getGeminiClient();
-        const response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: {
-            parts: [
-              {
-                inlineData: {
-                  mimeType: safeMime,
-                  data: cleanedBase64,
-                },
+        const userPrompt = drawingPrompt({ fileName, pageNumber, dxfTextContext });
+        const model = 'gemini-4-hydrogen';
+        const response = await progress.run(
+          'vision',
+          '识别版面、图签、尺寸、表格和技术要求',
+          (hooks) =>
+            getGeminiClient().models.generateContent({
+              model,
+              contents: {
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType: safeMime,
+                      data: cleanedBase64,
+                    },
+                  },
+                  { text: userPrompt },
+                ],
               },
-              { text: userPrompt },
-            ],
-          },
-          config: {
-            systemInstruction: baseSystemInstruction,
-            responseMimeType: 'application/json',
-            responseSchema: DRAWING_EXTRACTION_SCHEMA,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-          },
-        });
-
-        const rawText = (response.text ?? '{}').trim();
-        parsed = extractJsonObject(rawText);
+              config: {
+                abortSignal: hooks.signal,
+                systemInstruction: baseSystemInstruction,
+                responseMimeType: 'application/json',
+                responseSchema: DRAWING_EXTRACTION_SCHEMA,
+                thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+              },
+            }),
+          (r) => `已接收 ${r.text?.length || 0} 个字符`,
+          model
+        );
+        const extraction = await progress.run(
+          'merge',
+          '校验字段并归一化标注坐标',
+          () => normalizeExtraction(extractJsonObject(response.text ?? '')),
+          resultSummary
+        );
+        if (progress.streaming) progress.finish({ type: 'result', extraction });
+        else res.json({ extraction });
       }
-
-      res.json({ extraction: normalizeExtraction(parsed) });
     } catch (err) {
-      console.error('[analyze-drawing] failed:', err instanceof Error ? err.message : 'unknown error');
+      if (progress.signal.aborted) return;
       const formatted = formatApiError(err);
-      res.status(formatted.status).json({ error: formatted.message });
+      if (progress.streaming) {
+        // Provider error bodies can contain private request details.
+        const safe =
+          err instanceof SyntaxError
+            ? '模型返回的数据格式异常，请重新解析。'
+            : err instanceof Error && err.name === 'AbortError'
+              ? '模型响应超时，请稍后重试。'
+              : formatted.message.startsWith('自定义模型')
+                ? formatted.message.split('：')[0]
+                : formatted.message.startsWith('AI 服务调用失败') &&
+                    !/JSON 结构|图面分区|说明和标注结构|输出流|单页解析容量/.test(formatted.message)
+                  ? '解析服务请求失败，请检查模型设置或稍后重试。'
+                  : formatted.message;
+        progress.fail(safe);
+      } else res.status(formatted.status).json({ error: formatted.message });
     }
   });
 
@@ -971,60 +534,99 @@ ${corpusJson}
     }
   });
 
-  // 3. Standard DWG -> PDF Conversion Endpoint (pre-wired contract)
-  app.get('/api/convert/health', (_req: Request, res: Response) => {
-    const envTarget = process.env.DWG_CONVERTER_API_URL || '';
-    res.json({
-      ok: true,
+  // Both routes work without an LLM, credentials or an external CAD service.
+  app.get('/api/convert/health', async (_req, res) => {
+    const info = {
       endpoint: '/api/convert/dwg-to-pdf',
-      externalConverterConfigured: Boolean(envTarget),
-    });
+      parseEndpoint: '/api/convert/dwg-to-json',
+      externalConverterConfigured: Boolean(process.env.DWG_CONVERTER_API_URL?.trim()),
+      localEngines: ['LibreDWG', 'ezdxf', 'ReportLab'],
+    };
+    try {
+      await checkCad();
+      res.json({ ...info, ok: true });
+    } catch (err) {
+      const { status, message } = formatApiError(err);
+      res.status(status).json({ ...info, ok: false, error: message });
+    }
   });
 
-  app.post('/api/convert/dwg-to-pdf', upload.single('file'), async (req: Request, res: Response) => {
+  app.post('/api/convert/dwg-to-json', receiveDwg, async (req, res) => {
     try {
-      const file = req.file;
-      if (!file) {
-        res.status(400).json({ error: '未收到 DWG 文件（请通过 multipart/form-data 字段 file 上传）。' });
-        return;
-      }
+      res.json(await parseDwg(req.file!.buffer));
+    } catch (err) {
+      const { status, message } = formatApiError(err);
+      res.status(status).json({ error: message });
+    }
+  });
 
+  app.post('/api/convert/dwg-to-pdf', receiveDwg, async (req: Request, res: Response) => {
+    const progress = new Progress(req, res);
+    try {
+      const file = req.file!;
       const targetUrl = process.env.DWG_CONVERTER_API_URL?.trim();
       if (!targetUrl) {
-        res.status(501).json({
-          configured: false,
-          code: 'DWG_CONVERTER_NOT_CONFIGURED',
-          message:
-            '当前未配置外部 DWG 转 PDF 后端转换服务。请在“系统设置”中填写外部 DWG 转换 API 地址，或使用内置示例 PDF 模拟转换结果继续体验。',
-        });
+        const pdf = await convertDwg(file.buffer, progress);
+        if (progress.streaming) progress.finish({ type: 'pdf', base64: pdf.toString('base64') });
+        else
+          res
+            .type('application/pdf')
+            .set('Content-Disposition', 'inline; filename="converted.pdf"')
+            .send(pdf);
         return;
       }
 
-      const validatedUrl = await validateExternalApiUrl(targetUrl);
+      const validatedUrl = await progress.run(
+        'decode',
+        '检查 DWG 与外部转换地址',
+        () => validateExternalApiUrl(targetUrl),
+        () => '文件头有效 · 使用外部转换服务'
+      );
       const formData = new FormData();
       const blob = new Blob([new Uint8Array(file.buffer)], { type: file.mimetype || 'application/acad' });
       formData.append('file', blob, file.originalname || 'drawing.dwg');
 
-      const upstream = await fetch(validatedUrl.toString(), {
-        method: 'POST',
-        body: formData,
-        redirect: 'error',
-      });
+      const upstream = await progress.run(
+        'pdf',
+        '外部服务正在转换 DWG',
+        async () => {
+          const response = await fetch(validatedUrl.toString(), {
+            method: 'POST',
+            body: formData,
+            redirect: 'error',
+            signal: progress.signal,
+          });
+          if (progress.streaming && !response.ok)
+            throw new CadError(502, '外部转换失败 (HTTP ' + response.status + ')');
+          const buffer = Buffer.from(await response.arrayBuffer());
+          return { response, buffer };
+        },
+        (p) => '外部转换 · ' + formatBytes(p.buffer.length)
+      );
 
-      if (!upstream.ok) {
-        const errText = await upstream.text().catch(() => '');
-        res.status(upstream.status).json({
-          error: `外部 DWG 转换服务返回错误 (${upstream.status}): ${errText || upstream.statusText}`,
+      if (!upstream.response.ok) {
+        res.status(upstream.response.status).json({
+          error: `外部 DWG 转换服务返回错误 (${upstream.response.status}): ${upstream.buffer.toString() || upstream.response.statusText}`,
         });
         return;
       }
-
-      const contentType = upstream.headers.get('content-type') || 'application/pdf';
-      const pdfBuffer = Buffer.from(await upstream.arrayBuffer());
+      if (progress.streaming) {
+        progress.finish({ type: 'pdf', base64: upstream.buffer.toString('base64') });
+        return;
+      }
+      const contentType = upstream.response.headers.get('content-type') || 'application/pdf';
       res.setHeader('Content-Type', contentType);
       res.setHeader('Content-Disposition', 'inline; filename="converted.pdf"');
-      res.send(pdfBuffer);
+      res.send(upstream.buffer);
     } catch (err) {
+      if (progress.streaming) {
+        progress.fail(err instanceof CadError ? err.message : 'DWG 转换失败，请检查转换服务。');
+        return;
+      }
+      if (err instanceof CadError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
       console.error('[dwg-to-pdf] failed:', err instanceof Error ? err.message : 'unknown error');
       res.status(502).json({
         error: `DWG 转换请求失败：${err instanceof Error ? err.message : String(err)}`,

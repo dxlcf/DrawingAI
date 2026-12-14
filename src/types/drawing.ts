@@ -93,6 +93,7 @@ export interface DrawingExtractionResult {
 export type SourceFileFormat = 'pdf' | 'dxf' | 'dwg' | 'image';
 
 export interface DrawingRecord {
+  parseTrace?: import('../lib/progress').ParseTrace;
   id: string;
   fileName: string;
   sourceFormat: SourceFileFormat;
@@ -101,7 +102,9 @@ export interface DrawingRecord {
   thumbnailDataUrl: string;
   imageDataUrl: string; // High-res rendered current page image
   pdfBase64?: string; // Optional stored PDF bytes (base64) for multi-page re-open & download
+  dwgBase64?: string; // Single-sheet source for local entity extraction alongside the page image
   pageCount: number;
+  activePage?: number;
   dxfTextContext?: string;
   extraction: DrawingExtractionResult;
   isDemo?: boolean;

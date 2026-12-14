@@ -125,6 +125,19 @@ export const DEFAULT_LLM_CONFIG = {
   modelName: 'gpt-4o',
 };
 
+export async function loadServerDefaults(): Promise<AppSettings | undefined> {
+  if (localStorage.getItem(SETTINGS_KEY)) return;
+  const response = await fetch('/api/ai/defaults');
+  if (!response.ok) return;
+  const { provider } = await response.json();
+  if (provider === 'openai_compatible' && !localStorage.getItem(SETTINGS_KEY)) {
+    return {
+      dwgConvertApiUrl: '',
+      llm: { provider, baseUrl: '', apiKey: '', modelName: '' },
+    };
+  }
+}
+
 export function loadSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
@@ -142,12 +155,12 @@ export function loadSettings(): AppSettings {
         provider:
           rawLlm?.provider === 'openai_compatible' ? 'openai_compatible' : 'builtin_gemini',
         baseUrl:
-          typeof rawLlm?.baseUrl === 'string' && rawLlm.baseUrl.trim()
+          typeof rawLlm?.baseUrl === 'string'
             ? rawLlm.baseUrl
             : DEFAULT_LLM_CONFIG.baseUrl,
         apiKey: typeof rawLlm?.apiKey === 'string' ? rawLlm.apiKey : '',
         modelName:
-          typeof rawLlm?.modelName === 'string' && rawLlm.modelName.trim()
+          typeof rawLlm?.modelName === 'string'
             ? rawLlm.modelName
             : DEFAULT_LLM_CONFIG.modelName,
       },

@@ -13,6 +13,7 @@ import {
   deleteDrawing,
   ensureInitialDemoData,
   getAllDrawings,
+  loadServerDefaults,
   loadSettings,
   restoreDemoData,
   saveDrawing,
@@ -25,6 +26,7 @@ import { SettingsModal } from './components/SettingsModal';
 
 export default function App() {
   const [activeModule, setActiveModule] = useState<ActiveModule>('workspace');
+  const [workspaceKey, setWorkspaceKey] = useState(0);
   const [drawings, setDrawings] = useState<DrawingRecord[]>([]);
   const [activeRecord, setActiveRecord] = useState<DrawingRecord | null>(null);
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
@@ -32,6 +34,9 @@ export default function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   useEffect(() => {
+    loadServerDefaults()
+      .then((defaults) => { if (defaults) setSettings(defaults); })
+      .catch(() => { /* Keep the initial settings when offline. */ });
     ensureInitialDemoData()
       .then((list) => setDrawings(list))
       .catch((err) => {
@@ -50,11 +55,13 @@ export default function App() {
     const updated = await getAllDrawings();
     setDrawings(updated);
     if (activeRecord?.id === id) {
+      setWorkspaceKey(key => key + 1);
       setActiveRecord(null);
     }
   };
 
   const handleOpenDrawingInWorkspace = (record: DrawingRecord) => {
+    setWorkspaceKey(key => key + 1);
     setActiveRecord(record);
     setActiveModule('workspace');
     setMobileNavOpen(false);
@@ -247,16 +254,17 @@ export default function App() {
         </div>
 
         <main className="flex-1 min-h-0 flex flex-col">
-          {activeModule === 'workspace' && (
+          {/* Preserve live progress across navigation. Explicitly opening another record resets the job. */}
+          <div hidden={activeModule !== 'workspace'} className="h-full min-h-0">
             <WorkspaceView
+              key={workspaceKey}
               drawings={drawings}
               activeRecord={activeRecord}
               onActiveRecordChange={setActiveRecord}
               onSaveToKnowledgeBase={handleSaveToKnowledgeBase}
               settings={settings}
-              onOpenSettings={() => setSettingsOpen(true)}
             />
-          )}
+          </div>
 
           {activeModule === 'bom' && (
             <BomExplorerView

@@ -25,6 +25,7 @@ interface DrawingCanvasProps {
   imageDataUrl: string;
   fileName: string;
   pageCount: number;
+  parsing?: boolean;
   currentPage: number;
   onPageChange: (page: number) => void;
   hasPdfDownload: boolean;
@@ -107,6 +108,7 @@ export const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
   imageDataUrl,
   fileName,
   pageCount,
+  parsing,
   currentPage,
   onPageChange,
   hasPdfDownload,
@@ -132,6 +134,10 @@ export const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
   const [showLayoutLayer, setShowLayoutLayer] = useState(false);
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const [showAnnotationLayer, setShowAnnotationLayer] = useState(true);
+  const previewing = !!parsing && layoutRegions.length > 0;
+  useEffect(() => {
+    setShowLayoutLayer(previewing);
+  }, [previewing]);
 
   useEffect(() => {
     setScale(1);
@@ -231,7 +237,7 @@ export const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
     <div className="flex flex-col h-full bg-white border border-slate-200 rounded-lg relative">
       {/* Canvas Control Bar */}
       <div className="relative z-30 flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-slate-200 bg-slate-50/80 rounded-t-lg shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex flex-auto items-center gap-2 min-w-0">
           <span
             className="text-xs font-medium text-slate-700 truncate max-w-[165px]"
             title={fileName}
@@ -245,15 +251,26 @@ export const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
               <span>{dxfTextCount}</span>
             </span>
           )}
+          {hasPdfDownload && (
+            <button
+              type="button"
+              onClick={onDownloadPdf}
+              className="ml-auto inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="下载 PDF"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>PDF</span>
+            </button>
+          )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-1 min-w-0">
           {pageCount > 1 && (
             <div className="flex items-center gap-1 mr-1 pr-2 border-r border-slate-200">
               <button
                 type="button"
                 onClick={() => onPageChange(Math.max(1, currentPage - 1))}
-                disabled={currentPage <= 1}
+                disabled={parsing || currentPage <= 1}
                 className="p-1.5 rounded text-slate-600 hover:bg-slate-200/70 disabled:opacity-40 transition-colors cursor-pointer"
                 title="上一页"
               >
@@ -265,7 +282,7 @@ export const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
               <button
                 type="button"
                 onClick={() => onPageChange(Math.min(pageCount, currentPage + 1))}
-                disabled={currentPage >= pageCount}
+                disabled={parsing || currentPage >= pageCount}
                 className="p-1.5 rounded text-slate-600 hover:bg-slate-200/70 disabled:opacity-40 transition-colors cursor-pointer"
                 title="下一页"
               >
@@ -420,17 +437,6 @@ export const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
             </button>
           </div>
 
-          {hasPdfDownload && (
-            <button
-              type="button"
-              onClick={onDownloadPdf}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-medium bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              title="下载 PDF"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>PDF</span>
-            </button>
-          )}
         </div>
       </div>
 
@@ -446,7 +452,7 @@ export const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
           isDragging ? 'cursor-grabbing' : 'cursor-grab'
         }`}
       >
-        <div className="w-full h-full flex items-center justify-center p-4">
+        <div className="w-full h-full flex items-center justify-center p-4 [container-type:size]">
           <div
             style={{
               transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale(${scale})`,
@@ -459,7 +465,7 @@ export const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
               alt={fileName}
               draggable={false}
               referrerPolicy="no-referrer"
-              className="block max-w-full max-h-[calc(100vh-170px)] w-auto h-auto object-contain pointer-events-none select-none"
+              className="block max-w-[100cqw] max-h-[100cqh] w-auto h-auto object-contain pointer-events-none select-none"
             />
 
             {/* Layer 1 & 2 SVG Overlays */}
@@ -681,7 +687,7 @@ export const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
             </svg>
 
             {/* Macro Layout Region Corner Labels when Layout Layer is ON */}
-            {isLayoutOverlayVisible &&
+            {isLayoutOverlayVisible && !previewing &&
               layoutRegions.map((reg) => {
                 if (!isValidBox(reg.box_2d)) return null;
                 const style = LAYOUT_STYLES[reg.region_type] || LAYOUT_STYLES['视图区'];
@@ -739,19 +745,21 @@ export const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
             {activeHighlight && isValidBox(activeHighlight.box_2d) && (
               <div
                 style={{
-                  left: `${activeHighlight.box_2d[1] / 10}%`,
+                  ...(activeHighlight.box_2d[1] > 500
+                    ? { right: `${100 - activeHighlight.box_2d[3] / 10}%` }
+                    : { left: `${activeHighlight.box_2d[1] / 10}%` }),
                   top: `${Math.max(2.8, activeHighlight.box_2d[0] / 10 - 0.8)}%`,
                   transform: 'translateY(-100%)',
                 }}
-                className={`absolute z-20 pointer-events-none px-2.5 py-1 rounded shadow-md text-xs whitespace-nowrap flex items-center gap-1.5 text-white ${highlightColor.badge}`}
+                className={`absolute z-20 pointer-events-none px-2.5 py-1 rounded shadow-md text-xs max-w-[86%] flex items-center gap-1.5 text-white ${highlightColor.badge}`}
               >
-                <span className="font-medium">{activeHighlight.label}</span>
+                <span className="font-medium truncate shrink-0 max-w-[50%]">{activeHighlight.label}</span>
                 {activeHighlight.value && (
                   <>
                     <span aria-hidden="true" className="opacity-65">
                       :
                     </span>
-                    <span className="font-mono font-semibold">{activeHighlight.value}</span>
+                    <span className="font-mono font-semibold truncate">{activeHighlight.value}</span>
                   </>
                 )}
               </div>

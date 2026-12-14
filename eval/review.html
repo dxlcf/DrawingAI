@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>DrawingAI · DWG 评测复核</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#142f36;--line:#cbd6d6;--ref:#007d78;--pred:#d55418;--paper:#fff}
+body{margin:0;background:#f7f8f6;color:var(--ink);font:14px/1.6 'Microsoft YaHei UI','PingFang SC',sans-serif}
+header,nav,footer,.toolbar,summary{display:flex;align-items:center;gap:12px}
+header{background:#14353c;color:white;padding:14px 22px;justify-content:space-between}
+header b{font:600 18px Consolas,monospace;letter-spacing:.5px}
+header small{color:#bfdbd7}
+nav{padding:12px 22px;background:white;border-bottom:1px solid var(--line);flex-wrap:wrap}
+button,select{font:inherit;background:white;color:var(--ink);border:1px solid #a8b8b9;cursor:pointer;padding:5px 12px;border-radius:4px}
+select{max-width:390px;font-weight:600}
+button:hover{border-color:var(--ref);color:var(--ref)}button:disabled{color:#91a3a4;cursor:auto}
+label{cursor:pointer;white-space:nowrap}input{vertical-align:middle;accent-color:var(--ref)}
+main{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(390px,1fr);height:calc(100dvh - 151px);min-height:540px}
+section{min-width:0;display:flex;flex-direction:column}
+.toolbar{padding:10px 16px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.toolbar button{margin-left:auto;font-size:13px}
+.ref{color:var(--ref)}.pred{color:var(--pred)}#pred{accent-color:var(--pred)}
+#canvas{flex:1;min-height:0;overflow:auto;display:flex;padding:18px;background-color:#e8eeeb;background-image:radial-gradient(#c6d1cd .8px,transparent .8px);background-size:14px 14px}
+#sheet{position:relative;margin:auto;flex:none;box-shadow:0 2px 10px #14353c24;background:#fff;cursor:zoom-in}
+#sheet.large{cursor:zoom-out}
+img{display:block;width:100%}
+i{position:absolute;border:2px solid var(--pred);background:#d5541806}
+i.ref{border:2px dashed var(--ref);background:#007d7806}
+i:hover{background:#e9ab5120}
+aside{overflow:auto;border-left:1px solid var(--line);background:white;padding:16px 20px}
+h2{font-size:19px;margin:2px 0 10px}
+p{font-size:12px;color:#567076;margin:5px 0 12px}
+details{border-top:1px solid var(--line)}
+summary{cursor:pointer;list-style:none;padding:11px 0;display:grid;grid-template-columns:1fr 74px 74px;font-size:13px}
+summary:before{display:none}summary span:first-child:before{content:'＋';margin-right:7px}
+details[open] summary span:first-child:before{content:'－'}
+summary:hover{background:#f1f6f5}
+summary b,summary small{text-align:right;font:600 14px Consolas,monospace}
+summary small{color:#66797d;font-weight:400}
+.warn{color:#be470f}
+pre{margin:6px 0 14px;background:#f3f6f5;padding:10px;font:13px/1.7 Consolas,'Microsoft YaHei',monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+footer{padding:6px 20px;border-top:1px solid var(--line);font-size:12px;color:#526567;justify-content:space-between}
+#count{margin-left:auto;font:14px Consolas,monospace}
+@media(max-width:850px){main{display:block;height:auto}section{height:75dvh}aside{border-left:0}select{max-width:67vw}nav{gap:6px;padding:10px}header small{display:none}}
+</style>
+<header><b>DrawingAI &nbsp; / &nbsp; DWG 图纸复核</b><small id="model"></small></header>
+<nav>
+<button id="prev" aria-label="上一张">←</button>
+<select id="choose" aria-label="选择图纸"></select>
+<button id="next" aria-label="下一张">→</button>
+<label><input type="checkbox" id="only"> 仅看内容差异</label>
+<span id="count"></span>
+</nav>
+<main>
+<section>
+<div class="toolbar">
+<label class="ref"><input type="checkbox" id="ref" checked> 参考框 · 虚线</label>
+<label class="pred"><input type="checkbox" id="pred" checked> 预测框 · 实线</label>
+<select id="mode" aria-label="选择预测"><option value="1">调优后</option><option value="0">基线</option></select>
+<button id="zoom">放大原图</button>
+</div>
+<div id="canvas"><div id="sheet"><img id="image" alt="DWG 图纸页图"></div></div>
+</section>
+<aside><h2 id="title"></h2><p>左列为基线，右列为调优后。分数单位为 %，横线表示没有可评内容。展开条目核对所选预测。</p><div id="metrics"></div></aside>
+</main>
+<footer><span>AI 参考答案待人工复核 · 尺寸语义和标注框未计分</span><span>版面匹配 &nbsp; IoU ≥ 0.5</span></footer>
+<script>
+const data=/*DATA*/[];
+const el=id=>document.getElementById(id);
+const titles={part_name:'图名',part_number:'图号',designer:'设计',material:'材料',scale:'比例',sheet_size:'图幅',version:'版本'};
+const metrics={title:'已标标题字段',bomFull:'BOM 完整行',tables:'附表整行',technicalExact:'技术条款全文',standalone:'独立说明字对',layout:'版面区域',dims:'视图标注原文'};
+const score=(c,n,k)=>c.results[n].metrics[k]?.score;
+const diff=c=>Object.keys(metrics).some(k=>k!=='layout' && score(c,1,k)!=null && score(c,1,k)<100);
+let list=[],pos=0,large=false;
+function item(tag,text,cls){const n=document.createElement(tag);n.textContent=text;if(cls)n.className=cls;return n}
+function lines(k,d,c){
+  if(k==='title')return c.known.map(f=>titles[f]+'　'+(d.title_block[f]||'—'));
+  if(k==='bomFull')return d.bom_items.map(r=>[r.seq,r.part_number,r.name,r.material,r.quantity,r.unit_weight,r.notes].map(x=>x||'—').join(' ｜ '));
+  if(k==='tables')return d.other_tables.flatMap(t=>[t.table_name+'　'+t.headers.join(' ｜ '),...t.rows.map(r=>r.map(v=>v||'—').join(' ｜ '))]);
+  if(k==='technicalExact')return d.technical_requirements;
+  if(k==='standalone')return d.standalone_texts.map(t=>t.text);
+  if(k==='dims')return d.semantic_dimensions.map(t=>t.semantic_key+'　'+t.value);
+  return d.layout_regions.map(t=>t.label+'　['+t.box_2d.join(', ')+']');
+}
+function draw(){
+  const c=list[pos],n=Number(el('mode').value);
+  el('sheet').querySelectorAll('i').forEach(i=>i.remove());
+  for(const [layer,d] of [['ref',c.ref],['pred',c.results[n].data]]){
+    if(!el(layer).checked)continue;
+    for(const r of d.layout_regions){
+      const [y,x,Y,X]=r.box_2d;
+      const box=item('i','',layer);
+      box.style.cssText='top:'+y/10+'%;left:'+x/10+'%;height:'+(Y-y)/10+'%;width:'+(X-x)/10+'%';
+      box.title=r.label;el('sheet').append(box);
+    }
+  }
+}
+function fit(){
+  const img=el('image'),cv=el('canvas');
+  if(!img.naturalWidth)return;
+  const w=Math.min(cv.clientWidth-42,(cv.clientHeight-42)*img.naturalWidth/img.naturalHeight);
+  el('sheet').style.width=(large?img.naturalWidth:Math.max(80,w))+'px';
+  el('sheet').classList.toggle('large',large);
+  el('zoom').textContent=large?'适应窗口':'放大原图';
+}
+function show(i){
+  pos=i;
+  const c=list[i],n=Number(el('mode').value);
+  el('choose').selectedIndex=i;
+  el('count').textContent=(i+1)+' / '+list.length;
+  el('prev').disabled=i===0;el('next').disabled=i===list.length-1;
+  el('title').textContent=c.id+'　'+c.ref.title_block.part_name;
+  el('model').textContent=c.results[n].model+'　·　'+(c.split==='dev'?'开发集':'留出集');
+  el('image').src=c.image;
+  large=false;fit();draw();
+  const panel=el('metrics');panel.replaceChildren();
+  for(const [k,label] of Object.entries(metrics)){
+    const detail=document.createElement('details'),head=document.createElement('summary');
+    head.append(item('span',label));
+    for(const v of [0,1]){
+      const s=score(c,v,k);
+      head.append(item(v?'b':'small',s==null?'—':s.toFixed(2),v&&s!=null&&s<100?'warn':''));
+      if(v&&k!=='layout'&&s!=null&&s<100)detail.open=true;
+    }
+    detail.append(head);
+    for(const [tag,d,color] of [['参考',c.ref,'ref'],[n?'调优后':'基线',c.results[n].data,'pred']]){
+      if(k==='dims'&&color==='ref')continue;
+      detail.append(item('strong',tag,color),item('pre',lines(k,d,c).join('\n')||'—'));
+    }
+    panel.append(detail);
+  }
+  panel.parentElement.scrollTop=0;
+}
+function reset(){
+  list=el('only').checked?data.filter(diff):data;
+  el('choose').replaceChildren(...list.map(c=>item('option',c.id+'　'+c.ref.title_block.part_name+(diff(c)?'　•':''))));
+  show(0);
+}
+el('only').disabled=!data.some(diff);
+el('choose').onchange=e=>show(e.target.selectedIndex);
+el('only').onchange=reset;el('mode').onchange=()=>show(pos);
+el('prev').onclick=()=>show(pos-1);el('next').onclick=()=>show(pos+1);
+el('image').onload=fit;new ResizeObserver(fit).observe(el('canvas'));
+el('ref').onchange=el('pred').onchange=draw;
+el('zoom').onclick=el('sheet').onclick=()=>{large=!large;fit()};
+reset();
+</script>
+</html>

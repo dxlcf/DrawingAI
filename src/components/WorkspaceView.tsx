@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Upload,
-  FileText,
   Sparkles,
   Save,
   Download,
@@ -11,8 +10,6 @@ import {
   AlertCircle,
   Loader2,
   CheckCircle2,
-  Settings,
-  Layers,
   PanelLeftOpen,
 } from 'lucide-react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
@@ -26,18 +23,15 @@ import type {
   LayoutRegionType,
   SourceFileFormat,
 } from '../types/drawing';
-import { createEmptyExtraction } from '../types/drawing';
 import {
   base64ToUint8Array,
-  createThumbnailFromDataUrl,
-  decodeImageFileToDataUrl,
-  loadPdfFromBlob,
   loadPdfFromBytes,
   renderPdfPageToDataUrl,
   triggerPdfDownload,
-  uint8ArrayToBase64,
 } from '../lib/pdfPipeline';
-import { convertDxfToPdf } from '../lib/dxfToPdf';
+import { ParseJob } from '../lib/parseJob';
+import type { ParseTrace } from '../lib/progress';
+import { ParseProgress, TraceButton, PreparingDrawing } from './ParseProgress';
 import { DEMO_SPECS, buildDemoDrawingRecord } from '../lib/demoDrawings';
 import { exportDrawingJson, exportSingleBomCsv } from '../lib/exportUtils';
 import { DrawingCanvas } from './DrawingCanvas';
@@ -54,7 +48,6 @@ interface WorkspaceViewProps {
   onActiveRecordChange: (record: DrawingRecord | null) => void;
   onSaveToKnowledgeBase: (record: DrawingRecord) => Promise<void>;
   settings: AppSettings;
-  onOpenSettings: () => void;
 }
 
 function regionTypeToSection(regionType?: LayoutRegionType): InspectorSectionId {
@@ -284,7 +277,6 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
   onActiveRecordChange,
   onSaveToKnowledgeBase,
   settings,
-  onOpenSettings,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const workspaceRowRef = useRef<HTMLDivElement>(null);
@@ -293,11 +285,20 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
 
   const [isDragOver, setIsDragOver] = useState(false);
   const [pipelineMessage, setPipelineMessage] = useState<string | null>(null);
-  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const jobRef = useRef<ParseJob | null>(null);
+  const loadedId = useRef<string | null>(null);
+  const retryFiles = useRef<File[] | null>(null);
+  const [progress, setProgress] = useState<ParseTrace | null>(null);
+  const [liveLayout, setLiveLayout] = useState<LayoutRegion[]>([]);
+  const [preparing, setPreparing] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const isAnalyzing = progress?.status === 'running';
+  const visibleTrace = progress ?? (historyOpen ? activeRecord?.parseTrace : undefined);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [saveToast, setSaveToast] = useState<string | null>(null);
 
   const [currentPage, setCurrentPage] = useState(1);
+  const lastTrace = activeRecord?.parseTrace?.page === currentPage ? activeRecord.parseTrace : undefined;
   const [pageCount, setPageCount] = useState(1);
   const [dxfTextCount, setDxfTextCount] = useState<number>(0);
 
@@ -314,11 +315,6 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
   const [treeWidth, setTreeWidth] = useState(220);
   const [inspectorWidth, setInspectorWidth] = useState(430);
   const [draggingHandle, setDraggingHandle] = useState<'tree' | 'inspector' | null>(null);
-
-  const [dwgFallbackModal, setDwgFallbackModal] = useState<{
-    fileName: string;
-    reason: string;
-  } | null>(null);
 
   useEffect(() => {
     if (!draggingHandle) return;
@@ -359,13 +355,15 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
 
   useEffect(() => {
     let cancelled = false;
-    setCurrentPage(1);
+    setCurrentPage(activeRecord?.activePage ?? 1);
     setPageCount(activeRecord?.pageCount || 1);
     setSelectedId(null);
     setHoveredId(null);
     setCanvasHoverTarget(null);
     setErrorMessage(null);
 
+    if (activeRecord && loadedId.current === activeRecord.id) return;
+    loadedId.current = null;
     if (activeRecord?.pdfBase64) {
       const bytes = base64ToUint8Array(activeRecord.pdfBase64);
       pdfBytesRef.current = bytes;
@@ -397,225 +395,80 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
     setScrollRequest({ section, nonce: Date.now() });
   };
 
-  const runAiExtraction = async (record: DrawingRecord, pageNum = 1): Promise<void> => {
-    setIsAnalyzing(true);
-    setErrorMessage(null);
+  useEffect(
+    () => () => {
+      jobRef.current?.stop();
+    },
+    []
+  );
 
-    try {
-      const res = await fetch('/api/ai/analyze-drawing', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageBase64: record.imageDataUrl,
-          mimeType: 'image/png',
-          dxfTextContext: record.dxfTextContext || '',
-          fileName: record.fileName,
-          pageNumber: pageNum,
-          llmConfig: settings.llm,
-        }),
-      });
-
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.error || `AI 解析失败 (HTTP ${res.status})`);
-      }
-
-      const updated: DrawingRecord = {
-        ...record,
-        updatedAt: new Date().toISOString(),
-        extraction: data.extraction as DrawingExtractionResult,
-      };
-      onActiveRecordChange(updated);
-      showToast('AI 解析完成');
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
-    } finally {
-      setIsAnalyzing(false);
-    }
+  const resetProgress = () => {
+    jobRef.current?.stop();
+    jobRef.current = null;
+    retryFiles.current = null;
+    setProgress(null);
+    setLiveLayout([]);
+    setHistoryOpen(false);
+    setPreparing(false);
   };
 
-  const openPdfIntoWorkspace = async (
-    pdfBlob: Blob,
-    fileName: string,
-    sourceFormat: SourceFileFormat,
-    dxfTextContext?: string,
-    autoAnalyze = true
-  ) => {
-    setPipelineMessage('正在渲染 PDF...');
-    const handle = await loadPdfFromBlob(pdfBlob);
-    pdfDocRef.current = handle.pdfDoc;
-    pdfBytesRef.current = handle.pdfBytes;
-    setPageCount(handle.pageCount);
-    setCurrentPage(1);
-
-    const rendered = await renderPdfPageToDataUrl(handle.pdfDoc, 1, 1800);
-    const thumbnailDataUrl = await createThumbnailFromDataUrl(rendered.imageDataUrl, 480);
-    const pdfBase64 = uint8ArrayToBase64(handle.pdfBytes);
-    const now = new Date().toISOString();
-
-    const draft: DrawingRecord = {
-      id: `drw-${Date.now()}`,
-      fileName,
-      sourceFormat,
-      createdAt: now,
-      updatedAt: now,
-      thumbnailDataUrl,
-      imageDataUrl: rendered.imageDataUrl,
-      pdfBase64,
-      pageCount: handle.pageCount,
-      dxfTextContext,
-      extraction: createEmptyExtraction(),
-    };
-
-    onActiveRecordChange(draft);
-    setPipelineMessage(null);
-
-    if (autoAnalyze) {
-      await runAiExtraction(draft, 1);
-    }
-  };
-
-  const handleFileUpload = async (file: File) => {
-    setErrorMessage(null);
+  const selectDrawing = (record: DrawingRecord | null) => {
+    resetProgress();
     setDxfTextCount(0);
-    const lower = file.name.toLowerCase();
-
-    try {
-      if (lower.endsWith('.pdf') || file.type === 'application/pdf') {
-        await openPdfIntoWorkspace(file, file.name, 'pdf');
-        return;
-      }
-
-      if (lower.endsWith('.dxf')) {
-        setPipelineMessage('正在转换 DXF 为 PDF...');
-        const result = await convertDxfToPdf(file);
-        setDxfTextCount(result.textEntityCount);
-        await openPdfIntoWorkspace(result.pdfBlob, file.name, 'dxf', result.dxfTextContext);
-        return;
-      }
-
-      if (lower.endsWith('.dwg')) {
-        setPipelineMessage('正在转换 DWG 为 PDF...');
-        const apiUrl = settings.dwgConvertApiUrl.trim();
-        const endpoint = apiUrl || '/api/convert/dwg-to-pdf';
-
-        try {
-          const formData = new FormData();
-          formData.append('file', file, file.name);
-          const resp = await fetch(endpoint, {
-            method: 'POST',
-            body: formData,
-          });
-
-          if (!resp.ok) {
-            const errJson = await resp.json().catch(() => null);
-            const reason =
-              errJson?.message ||
-              errJson?.error ||
-              (resp.status === 501
-                ? '尚未配置外部 DWG 转 PDF 服务地址。'
-                : `转换服务返回错误 (${resp.status})。`);
-            setPipelineMessage(null);
-            setDwgFallbackModal({ fileName: file.name, reason });
-            return;
-          }
-
-          const contentType = resp.headers.get('content-type') || '';
-          if (!contentType.includes('pdf') && !contentType.includes('octet-stream')) {
-            setPipelineMessage(null);
-            setDwgFallbackModal({
-              fileName: file.name,
-              reason: '转换接口未返回标准 PDF 流。',
-            });
-            return;
-          }
-
-          const pdfBlob = await resp.blob();
-          await openPdfIntoWorkspace(pdfBlob, file.name, 'dwg');
-        } catch {
-          setPipelineMessage(null);
-          setDwgFallbackModal({
-            fileName: file.name,
-            reason: apiUrl ? `无法连接到 ${apiUrl}` : '尚未配置外部 DWG 转 PDF 服务。',
-          });
-        }
-        return;
-      }
-
-      if (
-        lower.endsWith('.png') ||
-        lower.endsWith('.jpg') ||
-        lower.endsWith('.jpeg') ||
-        lower.endsWith('.webp') ||
-        lower.endsWith('.tif') ||
-        lower.endsWith('.tiff') ||
-        file.type.startsWith('image/')
-      ) {
-        setPipelineMessage('正在载入图像...');
-        const imageDataUrl = await decodeImageFileToDataUrl(file);
-        const thumbnailDataUrl = await createThumbnailFromDataUrl(imageDataUrl, 480);
-        pdfDocRef.current = null;
-        pdfBytesRef.current = null;
-        setPageCount(1);
-        setCurrentPage(1);
-
-        const now = new Date().toISOString();
-        const draft: DrawingRecord = {
-          id: `drw-${Date.now()}`,
-          fileName: file.name,
-          sourceFormat: 'image',
-          createdAt: now,
-          updatedAt: now,
-          thumbnailDataUrl,
-          imageDataUrl,
-          pageCount: 1,
-          extraction: createEmptyExtraction(),
-        };
-        onActiveRecordChange(draft);
-        setPipelineMessage(null);
-        await runAiExtraction(draft, 1);
-        return;
-      }
-
-      setErrorMessage('不支持的文件格式，请上传 DWG / DXF / PDF / 图片。');
-    } catch (err) {
-      setPipelineMessage(null);
-      setErrorMessage(err instanceof Error ? err.message : String(err));
-    }
+    onActiveRecordChange(record);
   };
 
-  const handleSimulateDwgResult = async () => {
-    const fileName = dwgFallbackModal?.fileName || 'Simulated_Drawing.dwg';
-    setDwgFallbackModal(null);
-    setPipelineMessage('正在生成示例 PDF...');
-    try {
-      const demo = await buildDemoDrawingRecord(DEMO_SPECS[0]);
-      const pdfBytes = base64ToUint8Array(demo.pdfBase64!);
-      const pdfBlob = new Blob([new Uint8Array(pdfBytes)], { type: 'application/pdf' });
-      const handle = await loadPdfFromBlob(pdfBlob);
-      pdfDocRef.current = handle.pdfDoc;
-      pdfBytesRef.current = handle.pdfBytes;
-      setPageCount(handle.pageCount);
-      setCurrentPage(1);
+  const stopParsing = () => {
+    if (!jobRef.current) return;
+    setProgress(jobRef.current.stop());
+    jobRef.current = null;
+    setLiveLayout([]);
+  };
 
-      const rendered = await renderPdfPageToDataUrl(handle.pdfDoc, 1, 1800);
-      const record: DrawingRecord = {
-        ...demo,
-        id: `dwg-sim-${Date.now()}`,
-        fileName: `${fileName.replace(/\.dwg$/i, '')}.pdf`,
-        sourceFormat: 'dwg',
-        imageDataUrl: rendered.imageDataUrl,
-      };
-      onActiveRecordChange(record);
-      showToast('已载入模拟转换结果');
+  const startParsing = async (files?: File[]) => {
+    if (files ? !files.length : !activeRecord) return;
+    resetProgress();
+    setErrorMessage(null);
+    setSaveToast(null);
+    setSelectedId(null);
+    setHoveredId(null);
+    setCanvasHoverTarget(null);
+    const name =
+      files?.find((f) => /\.dwg$/i.test(f.name))?.name ?? files?.[0]?.name ?? activeRecord!.fileName;
+    const job = new ParseJob(name, files ? 1 : currentPage, setProgress, setLiveLayout);
+    jobRef.current = job;
+    setPreparing(!!files);
+    try {
+      let draft = activeRecord;
+      if (files) {
+        retryFiles.current = files;
+        const loaded = await job.prepare(files, settings);
+        if (jobRef.current !== job) return;
+        retryFiles.current = null;
+        draft = loaded.draft;
+        pdfDocRef.current = loaded.pdf?.pdfDoc ?? null;
+        pdfBytesRef.current = loaded.pdf?.pdfBytes ?? null;
+        loadedId.current = draft.id;
+        setDxfTextCount(loaded.textCount);
+        onActiveRecordChange(draft);
+        setPreparing(false);
+      }
+      const result = await job.analyze(draft!, settings);
+      if (jobRef.current !== job) return;
+      onActiveRecordChange(result);
+      setProgress(null);
+      setLiveLayout([]);
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
+      if (jobRef.current !== job) return;
+      setProgress(job.failure(err));
+      setLiveLayout([]);
     } finally {
-      setPipelineMessage(null);
+      if (jobRef.current === job) jobRef.current = null;
     }
   };
 
   const handleLoadDemo = async (specId: string) => {
+    resetProgress();
     const spec = DEMO_SPECS.find((s) => s.id === specId) || DEMO_SPECS[0];
     setPipelineMessage(`正在载入 ${spec.extraction.title_block.part_number}...`);
     setErrorMessage(null);
@@ -630,12 +483,16 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
   };
 
   const handlePageChange = async (nextPage: number) => {
-    if (!activeRecord || !pdfDocRef.current) return;
-    setCurrentPage(nextPage);
+    if (!activeRecord || !pdfDocRef.current || isAnalyzing) return;
+    resetProgress();
+    const doc = pdfDocRef.current;
     try {
-      const rendered = await renderPdfPageToDataUrl(pdfDocRef.current, nextPage, 1800);
+      const rendered = await renderPdfPageToDataUrl(doc, nextPage, 1800);
+      if (jobRef.current || doc !== pdfDocRef.current) return;
+      setCurrentPage(nextPage);
       onActiveRecordChange({
         ...activeRecord,
+        activePage: nextPage,
         imageDataUrl: rendered.imageDataUrl,
       });
     } catch (err) {
@@ -693,10 +550,10 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
       canvasHoverTarget.kind === 'dimension'
         ? ['视图区']
         : canvasHoverTarget.kind === 'table'
-        ? ['工程附表']
-        : canvasHoverTarget.kind === 'text'
-        ? ['独立说明区', '技术要求区']
-        : undefined;
+          ? ['工程附表']
+          : canvasHoverTarget.kind === 'text'
+            ? ['独立说明区', '技术要求区']
+            : undefined;
     const parentRegion = findEnclosingRegion(
       canvasHoverTarget.box_2d,
       activeRecord.extraction.layout_regions,
@@ -714,8 +571,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
   const onDropFile = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragOver(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) void handleFileUpload(file);
+    void startParsing(Array.from(e.dataTransfer.files));
   };
 
   return (
@@ -723,17 +579,17 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
       <input
         ref={fileInputRef}
         type="file"
+        multiple
         accept=".dwg,.dxf,.pdf,.png,.jpg,.jpeg,.webp,.tif,.tiff"
         className="hidden"
         onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) void handleFileUpload(f);
+          void startParsing(Array.from(e.target.files ?? []));
           e.target.value = '';
         }}
       />
 
       {/* Contextual Top Bar */}
-      <header className="flex items-center justify-between gap-4 px-4 py-2.5 bg-white border-b border-slate-200 shrink-0">
+      <header className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-white border-b border-slate-200 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           {!treeOpen && (
             <button
@@ -745,10 +601,8 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
               <PanelLeftOpen className="w-4 h-4" />
             </button>
           )}
-          <h1 className="text-sm font-semibold text-slate-900 whitespace-nowrap shrink-0">
-            图纸解析工作台
-          </h1>
-          {activeRecord && (
+          <h1 className="text-sm font-semibold text-slate-900 whitespace-nowrap shrink-0">图纸解析工作台</h1>
+          {activeRecord && !preparing && (
             <div className="hidden md:flex items-center gap-2 text-xs text-slate-500 truncate">
               <span aria-hidden="true">/</span>
               <span className="font-mono font-medium text-slate-800">
@@ -766,8 +620,13 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {activeRecord ? (
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-sm:gap-1 max-sm:[&_button]:px-1.5 max-sm:[&_button_svg]:hidden">
+          {visibleTrace && (preparing || isAnalyzing) ? (
+            <div className="inline-flex items-center gap-1.5 text-xs text-slate-600 py-1.5 min-w-0">
+              {isAnalyzing && <Loader2 className="size-3.5 motion-safe:animate-spin text-blue-600" />}
+              <span className="truncate max-w-[28vw]">{visibleTrace.fileName}</span>
+            </div>
+          ) : activeRecord ? (
             <>
               <button
                 type="button"
@@ -780,16 +639,11 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
 
               <button
                 type="button"
-                onClick={() => void runAiExtraction(activeRecord, currentPage)}
-                disabled={isAnalyzing}
+                onClick={() => void startParsing()}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                {isAnalyzing ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <RefreshCw className="w-3.5 h-3.5" />
-                )}
-                <span>{isAnalyzing ? '解析中...' : '重新解析'}</span>
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>重新解析</span>
               </button>
 
               <button
@@ -843,6 +697,12 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
         </div>
       </header>
 
+      {!visibleTrace && lastTrace && (
+        <div className="lg:hidden pt-2 px-3 [&_button]:w-full [&_button]:mb-0">
+          <TraceButton trace={lastTrace} onOpen={() => setHistoryOpen(true)} />
+        </div>
+      )}
+
       {/* Inline Status Banner */}
       {(pipelineMessage || errorMessage || saveToast) && (
         <div className="px-4 pt-2.5 shrink-0 space-y-2">
@@ -879,7 +739,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
       {/* 3-Pane Draggable Workstation */}
       <div
         ref={workspaceRowRef}
-        className="flex-1 min-h-0 p-3 flex flex-col lg:flex-row gap-3 lg:gap-0 overflow-hidden"
+        className="flex-1 min-h-0 p-3 flex flex-col lg:flex-row gap-3 lg:gap-0 overflow-y-auto lg:overflow-hidden"
       >
         {/* PANE 1: Left Clean CAD Drawing Tree */}
         {treeOpen && (
@@ -891,9 +751,9 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
               <DrawingTreePanel
                 drawings={drawings}
                 activeRecord={activeRecord}
-                onSelectDrawing={(rec) => onActiveRecordChange(rec)}
+                onSelectDrawing={selectDrawing}
                 onUploadClick={() => fileInputRef.current?.click()}
-                onNewWorkspace={() => onActiveRecordChange(null)}
+                onNewWorkspace={() => selectDrawing(null)}
                 onCollapse={() => setTreeOpen(false)}
               />
             </div>
@@ -920,7 +780,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
         )}
 
         {/* PANE 2 & 3 */}
-        {!activeRecord ? (
+        {!activeRecord && !visibleTrace ? (
           <div className="flex-1 min-w-0 overflow-y-auto px-2">
             <div className="max-w-4xl mx-auto space-y-5 py-4">
               <div
@@ -931,9 +791,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                 onDragLeave={() => setIsDragOver(false)}
                 onDrop={onDropFile}
                 className={`border-2 border-dashed rounded-lg p-10 text-center transition-colors bg-white ${
-                  isDragOver
-                    ? 'border-blue-600 bg-blue-50/40'
-                    : 'border-slate-300 hover:border-slate-400'
+                  isDragOver ? 'border-blue-600 bg-blue-50/40' : 'border-slate-300 hover:border-slate-400'
                 }`}
               >
                 <div className="w-11 h-11 rounded-lg bg-slate-100 text-blue-600 flex items-center justify-center mx-auto mb-3.5">
@@ -942,6 +800,9 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                 <h2 className="text-base font-semibold text-slate-900">拖拽或选择上传工程图纸</h2>
                 <p className="text-xs font-mono text-slate-500 mt-1.5">
                   DWG · DXF · PDF · PNG · JPG · WEBP · TIFF
+                </p>
+                <p className="text-xs text-slate-500 mt-1.5">
+                  可直接上传 DWG 生成 PDF，也可同时选择同名 PNG 作为页图。
                 </p>
 
                 <div className="flex flex-wrap items-center justify-center gap-2.5 mt-5">
@@ -1010,36 +871,40 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
         ) : (
           <>
             {/* PANE 2: Center Interactive Drawing View Canvas */}
-            <div className="flex-1 min-w-0 min-h-[380px] h-full flex flex-col">
-              <DrawingCanvas
-                imageDataUrl={activeRecord.imageDataUrl}
-                fileName={activeRecord.fileName}
-                pageCount={pageCount}
-                currentPage={currentPage}
-                onPageChange={(p) => void handlePageChange(p)}
-                hasPdfDownload={Boolean(pdfBytesRef.current || activeRecord.pdfBase64)}
-                onDownloadPdf={() => {
-                  const bytes =
-                    pdfBytesRef.current ||
-                    (activeRecord.pdfBase64 ? base64ToUint8Array(activeRecord.pdfBase64) : null);
-                  if (bytes) {
-                    triggerPdfDownload(
-                      bytes,
-                      activeRecord.fileName.replace(/\.[^/.]+$/, '') + '.pdf'
-                    );
-                  }
-                }}
-                dxfTextCount={dxfTextCount}
-                layoutRegions={activeRecord.extraction.layout_regions}
-                otherTables={activeRecord.extraction.other_tables}
-                dimensions={activeRecord.extraction.semantic_dimensions}
-                standaloneTexts={activeRecord.extraction.standalone_texts}
-                activeHighlight={resolvedHighlight}
-                selectedId={selectedId}
-                onSelectBox={handleSelectBoxFromCanvas}
-                onHoverBox={setCanvasHoverTarget}
-                onDeleteLayoutRegion={handleDeleteLayoutRegion}
-              />
+            <div className="lg:flex-1 shrink-0 min-w-0 min-h-[380px] h-[72dvh] lg:h-full flex flex-col">
+              {preparing && progress ? (
+                <PreparingDrawing trace={progress} />
+              ) : (
+                activeRecord && (
+                  <DrawingCanvas
+                    imageDataUrl={activeRecord.imageDataUrl}
+                    fileName={activeRecord.fileName}
+                    pageCount={pageCount}
+                    currentPage={currentPage}
+                    parsing={isAnalyzing}
+                    onPageChange={(p) => void handlePageChange(p)}
+                    hasPdfDownload={Boolean(pdfBytesRef.current || activeRecord.pdfBase64)}
+                    onDownloadPdf={() => {
+                      const bytes =
+                        pdfBytesRef.current ||
+                        (activeRecord.pdfBase64 ? base64ToUint8Array(activeRecord.pdfBase64) : null);
+                      if (bytes) {
+                        triggerPdfDownload(bytes, activeRecord.fileName.replace(/\.[^/.]+$/, '') + '.pdf');
+                      }
+                    }}
+                    dxfTextCount={dxfTextCount}
+                    layoutRegions={isAnalyzing ? liveLayout : activeRecord.extraction.layout_regions}
+                    otherTables={isAnalyzing ? [] : activeRecord.extraction.other_tables}
+                    dimensions={isAnalyzing ? [] : activeRecord.extraction.semantic_dimensions}
+                    standaloneTexts={isAnalyzing ? [] : activeRecord.extraction.standalone_texts}
+                    activeHighlight={resolvedHighlight}
+                    selectedId={selectedId}
+                    onSelectBox={handleSelectBoxFromCanvas}
+                    onHoverBox={setCanvasHoverTarget}
+                    onDeleteLayoutRegion={isAnalyzing ? undefined : handleDeleteLayoutRegion}
+                  />
+                )
+              )}
             </div>
 
             {/* Draggable Splitter 2: View Canvas <-> Property Inspector */}
@@ -1065,90 +930,46 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
             {/* PANE 3: Right 3-Category Single-Page Property Inspector */}
             <div
               style={{ '--inspector-w': `${inspectorWidth}px` } as React.CSSProperties}
-              className="w-full lg:w-[var(--inspector-w)] shrink-0 min-h-[380px] h-full relative flex flex-col"
+              className={`w-full lg:w-[var(--inspector-w)] shrink-0 min-h-[380px] h-full relative flex flex-col ${visibleTrace ? 'max-lg:order-first' : ''}`}
             >
-              <ExtractionEditor
-                extraction={activeRecord.extraction}
-                onChange={(nextExtraction) =>
-                  onActiveRecordChange({
-                    ...activeRecord,
-                    extraction: nextExtraction,
-                  })
-                }
-                selectedId={selectedId}
-                onSelectId={setSelectedId}
-                onHoverId={setHoveredId}
-                scrollRequest={scrollRequest}
-              />
-
-              {isAnalyzing && (
-                <div className="absolute inset-0 bg-white/88 backdrop-blur-[2px] rounded-lg flex flex-col items-center justify-center p-6 text-center z-30 border border-blue-200">
-                  <div className="w-10 h-10 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center mb-3">
-                    <Loader2 className="w-5 h-5 animate-spin" />
-                  </div>
-                  <h3 className="text-sm font-semibold text-slate-900">
-                    {settings.llm.provider === 'openai_compatible'
-                      ? `${settings.llm.modelName || '自定义模型'} 解析中...`
-                      : 'AI 全要素解析中...'}
-                  </h3>
-                </div>
+              {visibleTrace ? (
+                <ParseProgress
+                  key={visibleTrace.startedAt}
+                  trace={visibleTrace}
+                  onStop={stopParsing}
+                  onClose={resetProgress}
+                  onRetry={() => void startParsing(retryFiles.current ?? undefined)}
+                />
+              ) : (
+                activeRecord && (
+                  <>
+                    {lastTrace && (
+                      <div className="hidden lg:block [&_button]:w-full">
+                        <TraceButton trace={lastTrace} onOpen={() => setHistoryOpen(true)} />
+                      </div>
+                    )}
+                    <div className="flex-1 min-h-0">
+                      <ExtractionEditor
+                        extraction={activeRecord.extraction}
+                        onChange={(nextExtraction) =>
+                          onActiveRecordChange({
+                            ...activeRecord,
+                            extraction: nextExtraction,
+                          })
+                        }
+                        selectedId={selectedId}
+                        onSelectId={setSelectedId}
+                        onHoverId={setHoveredId}
+                        scrollRequest={scrollRequest}
+                      />
+                    </div>
+                  </>
+                )
               )}
             </div>
           </>
         )}
       </div>
-
-      {/* DWG Fallback Modal */}
-      {dwgFallbackModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-lg max-w-md w-full p-5 shadow-xl">
-            <div className="flex items-start gap-3">
-              <div className="w-9 h-9 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
-                <Layers className="w-4.5 h-4.5" />
-              </div>
-              <div className="min-w-0">
-                <h3 className="text-sm font-semibold text-slate-900">DWG 转换服务未配置</h3>
-                <p className="text-xs text-slate-500 mt-0.5 font-mono truncate">
-                  {dwgFallbackModal.fileName}
-                </p>
-              </div>
-            </div>
-
-            <p className="text-xs text-slate-600 mt-3 leading-relaxed">
-              {dwgFallbackModal.reason}
-            </p>
-
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2 mt-5">
-              <button
-                type="button"
-                onClick={() => setDwgFallbackModal(null)}
-                className="px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-md transition-colors cursor-pointer"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setDwgFallbackModal(null);
-                  onOpenSettings();
-                }}
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors cursor-pointer"
-              >
-                <Settings className="w-3.5 h-3.5" />
-                <span>配置 API</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleSimulateDwgResult()}
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md transition-colors cursor-pointer"
-              >
-                <FileText className="w-3.5 h-3.5" />
-                <span>使用示例 PDF 模拟</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

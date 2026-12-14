@@ -34,11 +34,19 @@ export default defineConfig(() => {
       },
     },
     server: {
+      fs: {
+        // Development middleware serves project files directly. Keep private evaluation data local.
+        deny: [
+          '.env', '.env.*', '*.{crt,pem}', '**/.git/**',
+          '**/eval/dwg30/**', '**/eval/runs/**', '**/output/playwright/**',
+          '**/.venv/**', '**/output/pdf/**', '**/tmp/pdfs/**',
+        ],
+      },
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
-      watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      watch: process.env.DISABLE_HMR === 'true' ? null : { ignored: ['**/.venv/**', '**/tmp/pdfs/**', '**/output/pdf/**'] },
     },
   };
 });

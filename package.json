@@ -4,6 +4,13 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
+    "cad:setup": "uv venv --allow-existing .venv --python 3.13 && uv pip install --python .venv -r server/requirements.lock && uv run --python .venv server/cad_pdf.py --check",
+    "cad:check": "tsx eval/cad-check.ts",
+    "eval:import": "tsx eval/import.ts",
+    "eval:run": "tsx eval/run.ts",
+    "eval:score": "tsx eval/score.ts",
+    "eval:review": "tsx eval/review.ts",
+    "test": "node --import tsx --test eval/regression.test.ts eval/progress.test.ts",
     "dev": "tsx server.ts",
     "start": "node server.ts",
     "build": "vite build",
@@ -13,6 +20,7 @@
   },
   "dependencies": {
     "@google/genai": "^3.9.0",
+    "@mlightcad/libredwg-web": "0.9.11",
     "@tailwindcss/vite": "^4.3.3",
     "@types/multer": "^2.3.0",
     "@vitejs/plugin-react": "^6.1.1",

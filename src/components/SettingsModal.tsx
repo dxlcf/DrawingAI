@@ -136,10 +136,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         const res = await fetch('/api/convert/health');
         const data = await res.json();
         setDwgTestResult({
-          ok: true,
-          message: data.externalConverterConfigured
-            ? '内置转换代理 (/api/convert/dwg-to-pdf) 已就绪，并已对接外部 DWG 转换服务。'
-            : '内置预留接口 (/api/convert/dwg-to-pdf) 在线；尚未配置外部转换地址，上传 DWG 时可一键使用内置示例 PDF 模拟。',
+          ok: res.ok && data.ok,
+          message: !res.ok || !data.ok
+            ? data.error || 'DWG 服务暂不可用。'
+            : data.externalConverterConfigured
+              ? '本地解析引擎已就绪。服务端已配置外部转换地址，转 PDF 时会向该地址发送 DWG。'
+              : '本地 DWG 解析和 PDF 转换已就绪。引擎为 LibreDWG、ezdxf 和 ReportLab。',
         });
       } else {
         const res = await fetch(target, { method: 'OPTIONS' }).catch(() => null);
@@ -256,6 +258,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {/* Quick Provider Presets */}
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-[11px] text-slate-500 mr-0.5">快捷填充：</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBaseUrl('');
+                      setApiKey('');
+                      setModelName('');
+                      setModelTestResult(null);
+                    }}
+                    className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-blue-50 hover:text-blue-700 rounded border border-slate-200 cursor-pointer"
+                  >
+                    使用服务端 .env
+                  </button>
                   {OPENAI_PRESETS.map((preset) => (
                     <button
                       key={preset.label}
@@ -326,7 +340,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 <div className="flex items-center justify-between gap-2 pt-1">
                   <span className="text-[11px] text-slate-500">
-                    请求经后端代理转发，自动兼容 JSON 输出与多模态图像格式
+                    三项留空时使用服务端 .env，密钥仅在服务端读取
                   </span>
                   <button
                     type="button"
@@ -367,10 +381,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <section className="pt-5 border-t border-slate-200 space-y-2.5">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
               <Server className="w-4 h-4 text-blue-600" />
-              <span>DWG 转 PDF 后端 API 地址</span>
+              <span>外部 DWG 转 PDF 地址（可选）</span>
             </div>
             <p className="text-xs text-slate-500 leading-relaxed">
-              留空时默认调用预留接口{' '}
+              留空默认使用本项目的开源服务{' '}
               <code className="font-mono bg-slate-100 px-1.5 py-0.5 rounded text-slate-700">
                 POST /api/convert/dwg-to-pdf
               </code>
@@ -383,7 +397,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 type="url"
                 value={dwgUrl}
                 onChange={(e) => setDwgUrl(e.target.value)}
-                placeholder="例如：https://cad-converter.example.com/api/convert/dwg-to-pdf"
+                placeholder="使用本地服务时留空"
                 className="flex-1 px-3 py-2 text-xs font-mono border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
               />
               <button

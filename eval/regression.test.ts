@@ -1,0 +1,168 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { createEmptyExtraction, type LayoutRegion } from '../src/types/drawing.ts';
+import { clauses, assemble } from '../server/agent.ts';
+import { alignMergedCells, borderFrame, cadText, looseParts, portSchedule, type CadPage } from '../server/dwg.ts';
+import { resolveOpenAiConfig } from '../server/model.ts';
+import { compare, iou, layout, measure, norm, type Label } from './metrics.ts';
+import { root, samples, verified } from './dataset.ts';
+
+test('归一化保留工程数值、正负号、单位和小数', () => {
+  assert.equal(norm('Ø 50 × 2.5'), norm('φ50*2.5'));
+  assert.notEqual(norm('2.5'), norm('25'));
+  assert.notEqual(norm('5±0.1'), norm('5+0.1'));
+  assert.notEqual(norm('10mm'), norm('10cm'));
+  assert.equal(cadText('{\\W0.8;%%C42*2}\\P90%%d %%p\\U+0031'), 'Φ42*2\n90° ±1');
+});
+test('空预测无命中，重复行只命中一次', () => {
+  assert.deepEqual(compare(['a', 'b'], []), { hit: 0, predicted: 0, expected: 2 });
+  assert.deepEqual(compare(['a', 'b'], ['b', 'b']), { hit: 1, predicted: 2, expected: 2 });
+});
+test('只评价明确标注的标题字段，表格换行不扣分，换列扣分', () => {
+  const expected = createEmptyExtraction();
+  expected.title_block.part_name = '阀座';
+  expected.other_tables.push({
+    id: 't',
+    table_name: '管口表',
+    table_type: '管口表',
+    headers: ['标识', '数值'],
+    rows: [
+      ['a', '12'],
+      ['b', '13'],
+    ],
+  });
+  const label: Label = { id: 'x', knownTitle: ['part_name'], expected, status: 'unreviewed' };
+  const pred = structuredClone(expected);
+  pred.title_block.version = 'A';
+  pred.other_tables[0].rows.reverse();
+  assert.equal(measure(label, pred).title.hit, 1);
+  assert.equal(measure(label, pred).tables.hit, 2);
+  pred.other_tables[0].rows[0].reverse();
+  assert.equal(measure(label, pred).tables.hit, 1);
+  assert.equal(measure(label, createEmptyExtraction()).title.hit, 0);
+});
+test('版面按大类一对一匹配，边界框不能重复使用', () => {
+  const a: LayoutRegion = { id: '1', label: '1', region_type: '标题栏', box_2d: [0, 0, 100, 100] };
+  const b: LayoutRegion = { ...a, region_type: '明细栏', box_2d: [0, 0, 50, 100] };
+  assert.equal(iou(a.box_2d, b.box_2d), 0.5);
+  assert.equal(layout([a, b], [a]).hit, 1);
+  assert.equal(layout([a], [{ ...a, region_type: '视图区' }]).hit, 0);
+  assert.equal(layout([a, b], [a, { ...a, box_2d: [50, 0, 100, 100] }]).hit, 2);
+});
+test('技术要求分条，保留跨行标准号和小数', () => {
+  assert.deepEqual(clauses(['技术要求', '1.按标准GB/T123-', '2024验收。', '2、宽度小于', '0.1mm。']), [
+    '1.按标准GB/T123-2024验收。',
+    '2、宽度小于0.1mm。',
+  ]);
+});
+test('识别散列 BOM 和管口表，空列保留，合并符号按首行定位', () => {
+  const line = (y: number, values: string[]) =>
+    values.map((text, i) => ({ x: 20 * i, y, text })).filter((t) => t.text);
+  const { rows } = looseParts([
+    ...line(100, ['序号', '代号', '名称', '规格', '材料', '数量', '备注']),
+    ...line(80, ['2', '', '螺母', 'M8', '铜', '3', '外购']),
+  ]);
+  assert.deepEqual(rows, [['2', '', '螺母', '铜', '3', '', 'M8', '外购']]);
+  const ports = portSchedule([...line(10, ['符号', '公称尺寸', '用途']), ...line(20, ['a', '', '出口'])]);
+  assert.deepEqual(ports?.rows, [['a', '', '出口']]);
+  const groups = [
+    ['', '甲'],
+    ['d', '乙'],
+  ];
+  const points = [
+    { x: 0, y: 0 },
+    { x: 10, y: 0 },
+    { x: 10, y: 20 },
+    { x: 0, y: 20 },
+  ];
+  alignMergedCells(
+    groups,
+    [
+      [{ x: 20, y: 5, text: '甲', tag: '名称' }],
+      [
+        { x: 20, y: 15, text: '乙', tag: '名称' },
+        { x: 5, y: 10, text: 'd', tag: '管口符号' },
+      ],
+    ],
+    [points]
+  );
+  assert.deepEqual(groups, [
+    ['d', '甲'],
+    ['', '乙'],
+  ]);
+});
+test('CAD 原文、尺寸和明细优先，模型不能通过无效 ID 编造注释', () => {
+  const page: CadPage = {
+    sheet: 'A4',
+    title: { 图名: '端盖', 图号栏: '客户A，项目1', 材料栏: '总图' },
+    ports: [],
+    texts: [{ x: 10, y: 130, text: '注：去毛刺。' }],
+    dimensions: [{ x: 20, y: 10, text: '4-Φ12' }],
+    bom: [['1', '', '螺母', '铜', '4', '', 'M8', '']],
+  };
+  const result = assemble(page, {
+    layout: [['标题栏', '图签', [820, 25, 980, 945]]],
+    title: { part_name: '虚构', part_number: '客户A' },
+    bom: [['2', '', '螺栓', '钢', 1]],
+    notes: [
+      ['技术要求', [0, 0, 10]],
+      ['技术要求', [0]],
+    ],
+    dims: [[0, '端盖孔径', '尺寸']],
+  });
+  assert.equal(result.title_block.part_number, '');
+  assert.equal(result.title_block.part_name, '端盖');
+  assert.equal(result.title_block.material, '');
+  assert.equal(result.bom_items[0].quantity, 4);
+  assert.equal(result.bom_items[0].notes, 'M8');
+  assert.deepEqual(result.technical_requirements, ['注：去毛刺。']);
+  assert.equal(result.semantic_dimensions[0].numeric_value, 12);
+});
+test('服务端模型别名和显式配置优先级，外部自定义 URL 不继承服务端密钥', (t) => {
+  const before = process.env;
+  process.env = {
+    ...before,
+    OPENAI_MODEL_NAME: '',
+    OPENAI_MODEL: 'fallback',
+    OPENAI_BASE_URL: 'https://model.example/v1',
+    OPENAI_API_KEY: 'dummy',
+  };
+  t.after(() => {
+    process.env = before;
+  });
+  assert.equal(resolveOpenAiConfig().modelName, 'fallback');
+  assert.equal(resolveOpenAiConfig({ provider: 'builtin_gemini' }).useOpenAi, false);
+  assert.equal(
+    resolveOpenAiConfig({ provider: 'openai_compatible', baseUrl: 'https://other.example' }).apiKey,
+    ''
+  );
+  process.env.OPENAI_MODEL_NAME = 'priority';
+  assert.equal(resolveOpenAiConfig({ provider: 'openai_compatible' }).modelName, 'priority');
+});
+test('炸开的图框用内外两层边框确定纸张，不受越界辅助线影响', () => {
+  function rect(x: number, y: number, w: number, h: number) {
+    return [{ x, y }, { x, y: y + h }, { x: x + w, y: y + h }, { x: x + w, y }];
+  }
+  const outer = rect(100, -220, 630, 891);
+  const inner = rect(175, -205, 540, 861);
+  assert.equal(borderFrame([outer]), undefined);
+  assert.equal(borderFrame([outer, rect(175, -205, 500, 861)]), undefined);
+  assert.deepEqual(borderFrame([inner, outer, [{ x: 730, y: -1000 }, { x: 730, y: 671 }]]), {
+    sheet: 'A4', origin: { x: 100, y: -220 }, w: 630, h: 891,
+  });
+});
+
+test('本地 30 份样本哈希、独立性、分组和参考答案自评', { skip: !existsSync(root + 'labels/') }, () => {
+  const all = samples('all');
+  assert.equal(new Set(all.map((s) => s.dwg)).size, 30);
+  assert.equal(samples('dev').length, 20);
+  assert.equal(samples('test').length, 10);
+  for (const s of all) {
+    verified(root + 'inputs/' + s.id + '.dwg', s.dwg);
+    verified(root + 'inputs/' + s.id + '.png', s.png);
+    const label: Label = JSON.parse(verified(root + 'labels/' + s.id + '.json', s.labels).toString('utf8'));
+    assert.equal(label.id, s.id);
+    for (const m of Object.values(measure(label, label.expected))) assert.equal(m.expected, m.hit);
+  }
+});
