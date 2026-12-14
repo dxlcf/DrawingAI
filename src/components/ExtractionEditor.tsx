@@ -1,0 +1,1179 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Plus,
+  Trash2,
+  AlertTriangle,
+  X,
+  Columns3,
+  Crosshair,
+} from 'lucide-react';
+import type {
+  DimensionCategory,
+  DrawingExtractionResult,
+  OtherTable,
+  SemanticDimension,
+} from '../types/drawing';
+
+export type InspectorSectionId =
+  | 'title'
+  | 'dimensions'
+  | 'bom'
+  | 'tables'
+  | 'tech'
+  | 'standalone'
+  | 'flags';
+
+interface ExtractionEditorProps {
+  extraction: DrawingExtractionResult;
+  onChange: (next: DrawingExtractionResult) => void;
+  selectedId: string | null;
+  onSelectId: (id: string | null) => void;
+  onHoverId: (id: string | null) => void;
+  scrollRequest?: { section: InspectorSectionId; nonce: number } | null;
+}
+
+const CATEGORIES: DimensionCategory[] = [
+  '尺寸',
+  '公差',
+  '粗糙度',
+  '形位公差',
+  '基准',
+  '视图标识',
+  '引线注释',
+];
+
+const TABLE_TYPES = [
+  '设计数据表',
+  '管口表',
+  '技术特性表',
+  '参数表',
+  '端子接线表',
+  '修订记录表',
+  '其他表格',
+];
+
+export const TITLE_FIELDS: Array<{
+  key: keyof DrawingExtractionResult['title_block'];
+  label: string;
+  mono: boolean;
+}> = [
+  { key: 'part_number', label: '图号', mono: true },
+  { key: 'part_name', label: '名称', mono: false },
+  { key: 'material', label: '材料', mono: false },
+  { key: 'version', label: '版本', mono: true },
+  { key: 'scale', label: '比例', mono: true },
+  { key: 'sheet_size', label: '图幅', mono: true },
+  { key: 'designer', label: '设计者', mono: false },
+];
+
+function extractNumericFromValue(val: string, category: DimensionCategory): number | null {
+  if (category === '视图标识' || category === '引线注释' || category === '基准') {
+    return null;
+  }
+  const match = val.match(/-?\d+(?:\.\d+)?/);
+  if (!match) return null;
+  const num = Number(match[0]);
+  return Number.isFinite(num) ? num : null;
+}
+
+export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
+  extraction,
+  onChange,
+  selectedId,
+  onSelectId,
+  onHoverId,
+  scrollRequest,
+}) => {
+  const sectionRefs = useRef<Record<InspectorSectionId, HTMLElement | null>>({
+    title: null,
+    dimensions: null,
+    bom: null,
+    tables: null,
+    tech: null,
+    standalone: null,
+    flags: null,
+  });
+
+  const [newTagInputs, setNewTagInputs] = useState({
+    drawing_category: '',
+    material_tags: '',
+    process_and_precision_flags: '',
+  });
+  const [addDimCategory, setAddDimCategory] = useState<DimensionCategory>('尺寸');
+
+  useEffect(() => {
+    if (!scrollRequest) return;
+    const el = sectionRefs.current[scrollRequest.section];
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [scrollRequest]);
+
+  // --- Title Block ---
+  const updateTitleField = (
+    field: keyof DrawingExtractionResult['title_block'],
+    value: string
+  ) => {
+    onChange({
+      ...extraction,
+      title_block: { ...extraction.title_block, [field]: value },
+    });
+  };
+
+  // --- View-Region Semantic Annotations ---
+  const updateDimension = (id: string, patch: Partial<SemanticDimension>) => {
+    onChange({
+      ...extraction,
+      semantic_dimensions: extraction.semantic_dimensions.map((d) =>
+        d.id === id ? { ...d, ...patch } : d
+      ),
+    });
+  };
+
+  const addDimension = (category: DimensionCategory) => {
+    const newId = `dim-${Date.now()}`;
+    onChange({
+      ...extraction,
+      semantic_dimensions: [
+        ...extraction.semantic_dimensions,
+        {
+          id: newId,
+          semantic_key: '',
+          value: '',
+          numeric_value: null,
+          unit:
+            category === '粗糙度'
+              ? 'μm'
+              : category === '视图标识' || category === '引线注释' || category === '基准'
+              ? ''
+              : 'mm',
+          category,
+          confidence: 1,
+          box_2d: [0, 0, 0, 0],
+        },
+      ],
+    });
+    onSelectId(newId);
+  };
+
+  const deleteDimension = (id: string) => {
+    onChange({
+      ...extraction,
+      semantic_dimensions: extraction.semantic_dimensions.filter((d) => d.id !== id),
+    });
+    if (selectedId === id) onSelectId(null);
+  };
+
+  // --- BOM Items ---
+  const updateBomRow = (
+    id: string,
+    field: keyof DrawingExtractionResult['bom_items'][number],
+    value: string | number
+  ) => {
+    onChange({
+      ...extraction,
+      bom_items: extraction.bom_items.map((item) =>
+        item.id === id ? { ...item, [field]: value } : item
+      ),
+    });
+  };
+
+  const addBomRow = () => {
+    const nextSeq = String(extraction.bom_items.length + 1);
+    onChange({
+      ...extraction,
+      bom_items: [
+        ...extraction.bom_items,
+        {
+          id: `bom-${Date.now()}`,
+          seq: nextSeq,
+          part_number: '',
+          name: '',
+          material: '',
+          quantity: 1,
+          unit_weight: '',
+          notes: '',
+        },
+      ],
+    });
+  };
+
+  const deleteBomRow = (id: string) => {
+    onChange({
+      ...extraction,
+      bom_items: extraction.bom_items.filter((item) => item.id !== id),
+    });
+    if (selectedId === `bom:${id}`) onSelectId(null);
+  };
+
+  // --- Other Engineering Tables ---
+  const addOtherTable = () => {
+    const newTable: OtherTable = {
+      id: `tbl-${Date.now()}`,
+      table_name: `附表 ${extraction.other_tables.length + 1}`,
+      table_type: '设计数据表',
+      headers: ['项目', '数值', '备注'],
+      rows: [['', '', '']],
+    };
+    onChange({
+      ...extraction,
+      other_tables: [...extraction.other_tables, newTable],
+    });
+  };
+
+  const deleteOtherTable = (tableId: string) => {
+    onChange({
+      ...extraction,
+      other_tables: extraction.other_tables.filter((t) => t.id !== tableId),
+    });
+    if (selectedId === tableId) onSelectId(null);
+  };
+
+  const updateOtherTable = (tableId: string, updater: (t: OtherTable) => OtherTable) => {
+    onChange({
+      ...extraction,
+      other_tables: extraction.other_tables.map((t) => (t.id === tableId ? updater(t) : t)),
+    });
+  };
+
+  // --- Technical Requirements ---
+  const updateTechReq = (idx: number, val: string) => {
+    const next = [...extraction.technical_requirements];
+    next[idx] = val;
+    onChange({ ...extraction, technical_requirements: next });
+  };
+
+  const addTechReq = () => {
+    const nextNum = extraction.technical_requirements.length + 1;
+    onChange({
+      ...extraction,
+      technical_requirements: [...extraction.technical_requirements, `${nextNum}. `],
+    });
+  };
+
+  const deleteTechReq = (idx: number) => {
+    onChange({
+      ...extraction,
+      technical_requirements: extraction.technical_requirements.filter((_, i) => i !== idx),
+    });
+    if (selectedId === `tech:${idx}`) onSelectId(null);
+  };
+
+  // --- Standalone Texts ---
+  const updateStandaloneText = (id: string, field: 'text' | 'type', val: string) => {
+    onChange({
+      ...extraction,
+      standalone_texts: extraction.standalone_texts.map((t) =>
+        t.id === id ? { ...t, [field]: val } : t
+      ),
+    });
+  };
+
+  const addStandaloneText = () => {
+    onChange({
+      ...extraction,
+      standalone_texts: [
+        ...extraction.standalone_texts,
+        {
+          id: `txt-${Date.now()}`,
+          text: '',
+          type: '通用附注',
+          box_2d: [0, 0, 0, 0],
+        },
+      ],
+    });
+  };
+
+  const deleteStandaloneText = (id: string) => {
+    onChange({
+      ...extraction,
+      standalone_texts: extraction.standalone_texts.filter((t) => t.id !== id),
+    });
+    if (selectedId === id) onSelectId(null);
+  };
+
+  // --- Flags ---
+  const addFlag = (
+    group: 'drawing_category' | 'material_tags' | 'process_and_precision_flags'
+  ) => {
+    const raw = newTagInputs[group].trim();
+    if (!raw) return;
+    const current = extraction.flags[group];
+    if (current.includes(raw)) {
+      setNewTagInputs((prev) => ({ ...prev, [group]: '' }));
+      return;
+    }
+    onChange({
+      ...extraction,
+      flags: {
+        ...extraction.flags,
+        [group]: [...current, raw],
+      },
+    });
+    setNewTagInputs((prev) => ({ ...prev, [group]: '' }));
+  };
+
+  const removeFlag = (
+    group: 'drawing_category' | 'material_tags' | 'process_and_precision_flags',
+    tag: string
+  ) => {
+    onChange({
+      ...extraction,
+      flags: {
+        ...extraction.flags,
+        [group]: extraction.flags[group].filter((t) => t !== tag),
+      },
+    });
+  };
+
+  const groupedDimensions = CATEGORIES.map((cat) => ({
+    category: cat,
+    items: extraction.semantic_dimensions.filter((d) => d.category === cat),
+  })).filter((g) => g.items.length > 0);
+
+  return (
+    <div className="flex flex-col h-full bg-white border border-slate-200 rounded-lg overflow-hidden">
+      {/* Top Bar */}
+      <div className="flex items-center justify-between px-3.5 py-2 border-b border-slate-200 bg-slate-50/80 shrink-0">
+        <span className="text-xs font-semibold text-slate-900">属性栏</span>
+        <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums text-slate-400">
+          <span>参数 {TITLE_FIELDS.length + extraction.semantic_dimensions.length}</span>
+          <span aria-hidden="true">·</span>
+          <span>表格 {(extraction.bom_items.length > 0 ? 1 : 0) + extraction.other_tables.length}</span>
+          <span aria-hidden="true">·</span>
+          <span>文本 {extraction.technical_requirements.length + extraction.standalone_texts.length}</span>
+        </div>
+      </div>
+
+      {/* Unified Single-Page Inspector organized into 3 Categories */}
+      <div className="flex-1 overflow-y-auto">
+        {/* ============================================================
+            CATEGORY 1: 参数属性（键值对：标题栏 + 视图区语义标注）
+           ============================================================ */}
+        <div>
+          <div className="sticky top-0 z-10 flex items-center justify-between px-3.5 py-2 bg-slate-100/95 backdrop-blur-xs border-b border-slate-200">
+            <div className="flex items-center gap-2">
+              <span className="w-1 h-3.5 rounded-full bg-blue-600" />
+              <h2 className="text-xs font-bold text-slate-900 tracking-wide">参数属性</h2>
+            </div>
+            <span className="text-[11px] font-mono tabular-nums text-slate-500">
+              {TITLE_FIELDS.length + extraction.semantic_dimensions.length}
+            </span>
+          </div>
+
+          <div className="divide-y divide-slate-200">
+            {/* 1.1 标题栏 */}
+            <section
+              ref={(el) => {
+                sectionRefs.current.title = el;
+              }}
+              className="px-3.5 py-3"
+            >
+              <h3 className="text-[11px] font-semibold text-slate-500 mb-2">标题栏</h3>
+              <div className="border border-slate-200 rounded-md divide-y divide-slate-100 overflow-hidden">
+                {TITLE_FIELDS.map((f) => {
+                  const rowId = `title:${f.key}`;
+                  const isSelected = selectedId === rowId;
+                  return (
+                    <div
+                      key={f.key}
+                      onClick={() => onSelectId(rowId)}
+                      onMouseEnter={() => onHoverId(rowId)}
+                      onMouseLeave={() => onHoverId(null)}
+                      className={`flex items-center text-xs transition-colors cursor-pointer ${
+                        isSelected ? 'bg-blue-50/80' : 'bg-white hover:bg-slate-50/70'
+                      }`}
+                    >
+                      <span className="w-24 shrink-0 px-2.5 py-1.5 text-slate-500 bg-slate-50/70 border-r border-slate-100 select-none">
+                        {f.label}
+                      </span>
+                      <input
+                        type="text"
+                        value={extraction.title_block[f.key]}
+                        onFocus={() => onSelectId(rowId)}
+                        onChange={(e) => updateTitleField(f.key, e.target.value)}
+                        className={`flex-1 min-w-0 px-2.5 py-1.5 text-slate-900 bg-transparent focus:bg-white focus:outline-none ${
+                          f.mono ? 'font-mono tabular-nums' : ''
+                        }`}
+                        placeholder="-"
+                      />
+                      {isSelected && (
+                        <span className="pr-2 shrink-0 text-blue-600">
+                          <Crosshair className="w-3 h-3" />
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* 1.2 视图区标注 */}
+            <section
+              ref={(el) => {
+                sectionRefs.current.dimensions = el;
+              }}
+              className="px-3.5 py-3"
+            >
+              <div className="flex items-center justify-between gap-2 mb-2.5">
+                <div className="flex items-center gap-1.5">
+                  <h3 className="text-[11px] font-semibold text-slate-500">视图区标注</h3>
+                  <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                    {extraction.semantic_dimensions.length}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1">
+                  <select
+                    value={addDimCategory}
+                    onChange={(e) => setAddDimCategory(e.target.value as DimensionCategory)}
+                    aria-label="新增标注类型"
+                    className="px-1.5 py-0.5 text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded focus:outline-none focus:border-blue-600"
+                  >
+                    {CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => addDimension(addDimCategory)}
+                    className="inline-flex items-center gap-0.5 px-2 py-0.5 text-[11px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded transition-colors cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>新增</span>
+                  </button>
+                </div>
+              </div>
+
+              {groupedDimensions.length === 0 ? (
+                <div className="py-3 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded">
+                  暂无数据
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {groupedDimensions.map((group, gIdx) => {
+                    const isTextGroup =
+                      group.category === '视图标识' || group.category === '引线注释';
+                    return (
+                      <div
+                        key={group.category}
+                        className={gIdx > 0 ? 'pt-2.5 border-t border-slate-100' : ''}
+                      >
+                        <div className="flex items-center justify-between mb-1.5">
+                          <span className="text-[11px] font-medium text-slate-500">
+                            {group.category}
+                          </span>
+                          <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                            {group.items.length}
+                          </span>
+                        </div>
+
+                        <div className="border border-slate-200 rounded-md divide-y divide-slate-100 overflow-hidden">
+                          {group.items.map((dim) => {
+                            const isLow = dim.confidence < 0.75;
+                            const isSelected = selectedId === dim.id;
+                            return (
+                              <div
+                                key={dim.id}
+                                onClick={() => onSelectId(dim.id)}
+                                onMouseEnter={() => onHoverId(dim.id)}
+                                onMouseLeave={() => onHoverId(null)}
+                                className={`group flex items-center text-xs transition-colors cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-blue-50/80'
+                                    : isLow
+                                    ? 'bg-amber-50/60 hover:bg-amber-50'
+                                    : 'bg-white hover:bg-slate-50/70'
+                                }`}
+                              >
+                                <input
+                                  value={dim.semantic_key}
+                                  onFocus={() => onSelectId(dim.id)}
+                                  onChange={(e) =>
+                                    updateDimension(dim.id, { semantic_key: e.target.value })
+                                  }
+                                  aria-label="语义键名"
+                                  className="flex-1 min-w-0 px-2.5 py-1.5 text-slate-700 bg-transparent border-r border-slate-100 focus:bg-white focus:outline-none truncate"
+                                  placeholder="键名"
+                                />
+                                <input
+                                  value={dim.value}
+                                  onFocus={() => onSelectId(dim.id)}
+                                  onChange={(e) => {
+                                    const nextVal = e.target.value;
+                                    updateDimension(dim.id, {
+                                      value: nextVal,
+                                      numeric_value: extractNumericFromValue(
+                                        nextVal,
+                                        dim.category
+                                      ),
+                                    });
+                                  }}
+                                  aria-label="标注值"
+                                  className={`w-36 shrink-0 px-2 py-1.5 bg-transparent focus:bg-white focus:outline-none ${
+                                    isTextGroup
+                                      ? 'text-sky-900 font-medium'
+                                      : 'font-mono font-semibold text-blue-800'
+                                  }`}
+                                  placeholder="值"
+                                />
+                                <div className="w-7 shrink-0 flex items-center justify-center">
+                                  {isSelected ? (
+                                    <Crosshair className="w-3 h-3 text-blue-600 group-hover:hidden" />
+                                  ) : isLow ? (
+                                    <AlertTriangle
+                                      className="w-3 h-3 text-amber-600 group-hover:hidden"
+                                      aria-label="低置信度"
+                                    />
+                                  ) : null}
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      deleteDimension(dim.id);
+                                    }}
+                                    className="hidden group-hover:inline-flex p-0.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                                    title="删除"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </div>
+        </div>
+
+        {/* ============================================================
+            CATEGORY 2: 工程表格（明细栏 / BOM + 工程附表）
+           ============================================================ */}
+        <div className="border-t-2 border-slate-200">
+          <div className="sticky top-0 z-10 flex items-center justify-between px-3.5 py-2 bg-slate-100/95 backdrop-blur-xs border-b border-slate-200">
+            <div className="flex items-center gap-2">
+              <span className="w-1 h-3.5 rounded-full bg-violet-600" />
+              <h2 className="text-xs font-bold text-slate-900 tracking-wide">工程表格</h2>
+            </div>
+            <span className="text-[11px] font-mono tabular-nums text-slate-500">
+              {(extraction.bom_items.length > 0 ? 1 : 0) + extraction.other_tables.length}
+            </span>
+          </div>
+
+          <div className="divide-y divide-slate-200">
+            {/* 2.1 明细栏 / BOM */}
+            <section
+              ref={(el) => {
+                sectionRefs.current.bom = el;
+              }}
+              className="px-3.5 py-3"
+            >
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <div className="flex items-center gap-1.5">
+                  <h3 className="text-[11px] font-semibold text-slate-500">明细栏 / BOM</h3>
+                  <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                    {extraction.bom_items.length}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={addBomRow}
+                  className="inline-flex items-center gap-0.5 px-2 py-0.5 text-[11px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded transition-colors cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>新增</span>
+                </button>
+              </div>
+
+              {extraction.bom_items.length === 0 ? (
+                <div className="py-3 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded">
+                  暂无数据
+                </div>
+              ) : (
+                <div className="border border-slate-200 rounded-md overflow-x-auto">
+                  <table className="w-full text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
+                        <th className="py-1.5 px-1.5 text-left font-medium w-10">序号</th>
+                        <th className="py-1.5 px-1.5 text-left font-medium min-w-[105px]">图号</th>
+                        <th className="py-1.5 px-1.5 text-left font-medium min-w-[95px]">名称</th>
+                        <th className="py-1.5 px-1.5 text-left font-medium min-w-[70px]">材料</th>
+                        <th className="py-1.5 px-1.5 text-right font-medium w-12">数量</th>
+                        <th className="py-1.5 px-1.5 text-left font-medium w-16">单重</th>
+                        <th className="py-1.5 px-1.5 text-left font-medium min-w-[70px]">备注</th>
+                        <th className="w-6" />
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {extraction.bom_items.map((item) => {
+                        const rowId = `bom:${item.id}`;
+                        const isSelected = selectedId === rowId;
+                        return (
+                          <tr
+                            key={item.id}
+                            onClick={() => onSelectId(rowId)}
+                            onMouseEnter={() => onHoverId(rowId)}
+                            onMouseLeave={() => onHoverId(null)}
+                            className={`transition-colors cursor-pointer ${
+                              isSelected ? 'bg-sky-50/80' : 'hover:bg-slate-50/70'
+                            }`}
+                          >
+                            <td className="p-1">
+                              <input
+                                value={item.seq}
+                                onFocus={() => onSelectId(rowId)}
+                                onChange={(e) => updateBomRow(item.id, 'seq', e.target.value)}
+                                className="w-full px-1 py-0.5 font-mono tabular-nums bg-transparent focus:bg-white rounded focus:outline-none"
+                              />
+                            </td>
+                            <td className="p-1">
+                              <input
+                                value={item.part_number}
+                                onFocus={() => onSelectId(rowId)}
+                                onChange={(e) =>
+                                  updateBomRow(item.id, 'part_number', e.target.value)
+                                }
+                                className="w-full px-1 py-0.5 font-mono text-slate-900 bg-transparent focus:bg-white rounded focus:outline-none"
+                              />
+                            </td>
+                            <td className="p-1">
+                              <input
+                                value={item.name}
+                                onFocus={() => onSelectId(rowId)}
+                                onChange={(e) => updateBomRow(item.id, 'name', e.target.value)}
+                                className="w-full px-1 py-0.5 text-slate-900 bg-transparent focus:bg-white rounded focus:outline-none"
+                              />
+                            </td>
+                            <td className="p-1">
+                              <input
+                                value={item.material}
+                                onFocus={() => onSelectId(rowId)}
+                                onChange={(e) => updateBomRow(item.id, 'material', e.target.value)}
+                                className="w-full px-1 py-0.5 text-slate-700 bg-transparent focus:bg-white rounded focus:outline-none"
+                              />
+                            </td>
+                            <td className="p-1">
+                              <input
+                                type="number"
+                                min={0}
+                                value={item.quantity}
+                                onFocus={() => onSelectId(rowId)}
+                                onChange={(e) =>
+                                  updateBomRow(item.id, 'quantity', Number(e.target.value) || 0)
+                                }
+                                className="w-full px-1 py-0.5 text-right font-mono tabular-nums bg-transparent focus:bg-white rounded focus:outline-none"
+                              />
+                            </td>
+                            <td className="p-1">
+                              <input
+                                value={item.unit_weight}
+                                onFocus={() => onSelectId(rowId)}
+                                onChange={(e) =>
+                                  updateBomRow(item.id, 'unit_weight', e.target.value)
+                                }
+                                className="w-full px-1 py-0.5 font-mono tabular-nums bg-transparent focus:bg-white rounded focus:outline-none"
+                              />
+                            </td>
+                            <td className="p-1">
+                              <input
+                                value={item.notes}
+                                onFocus={() => onSelectId(rowId)}
+                                onChange={(e) => updateBomRow(item.id, 'notes', e.target.value)}
+                                className="w-full px-1 py-0.5 text-slate-600 bg-transparent focus:bg-white rounded focus:outline-none"
+                              />
+                            </td>
+                            <td className="p-1 text-center">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  deleteBomRow(item.id);
+                                }}
+                                className="p-0.5 text-slate-300 hover:text-red-600 cursor-pointer"
+                                title="删除"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+
+            {/* 2.2 工程附表 */}
+            <section
+              ref={(el) => {
+                sectionRefs.current.tables = el;
+              }}
+              className="px-3.5 py-3"
+            >
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <div className="flex items-center gap-1.5">
+                  <h3 className="text-[11px] font-semibold text-slate-500">工程附表</h3>
+                  <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                    {extraction.other_tables.length}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={addOtherTable}
+                  className="inline-flex items-center gap-0.5 px-2 py-0.5 text-[11px] font-medium text-violet-700 bg-violet-50 hover:bg-violet-100 rounded transition-colors cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>新增</span>
+                </button>
+              </div>
+
+              {extraction.other_tables.length === 0 ? (
+                <div className="py-3 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded">
+                  暂无数据
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {extraction.other_tables.map((tbl) => (
+                    <div
+                      key={tbl.id}
+                      onClick={() => onSelectId(tbl.id)}
+                      onMouseEnter={() => onHoverId(tbl.id)}
+                      onMouseLeave={() => onHoverId(null)}
+                      className={`border rounded-md overflow-hidden transition-colors cursor-pointer ${
+                        selectedId === tbl.id
+                          ? 'border-violet-600 ring-1 ring-violet-600/20'
+                          : 'border-slate-200 hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5 px-2 py-1.5 bg-slate-50 border-b border-slate-200">
+                        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                          <input
+                            value={tbl.table_name}
+                            onFocus={() => onSelectId(tbl.id)}
+                            onChange={(e) =>
+                              updateOtherTable(tbl.id, (t) => ({
+                                ...t,
+                                table_name: e.target.value,
+                              }))
+                            }
+                            className="min-w-0 flex-1 text-xs font-semibold text-slate-900 bg-transparent focus:bg-white rounded px-1 py-0.5 focus:outline-none"
+                          />
+                          <select
+                            value={tbl.table_type}
+                            onChange={(e) =>
+                              updateOtherTable(tbl.id, (t) => ({
+                                ...t,
+                                table_type: e.target.value,
+                              }))
+                            }
+                            className="text-[11px] text-slate-600 bg-white border border-slate-200 rounded px-1.5 py-0.5 focus:outline-none shrink-0"
+                          >
+                            {TABLE_TYPES.map((tt) => (
+                              <option key={tt} value={tt}>
+                                {tt}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              updateOtherTable(tbl.id, (t) => ({
+                                ...t,
+                                headers: [...t.headers, `列${t.headers.length + 1}`],
+                                rows: t.rows.map((r) => [...r, '']),
+                              }));
+                            }}
+                            className="p-1 text-slate-500 hover:text-slate-900 rounded cursor-pointer"
+                            title="加列"
+                          >
+                            <Columns3 className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              updateOtherTable(tbl.id, (t) => ({
+                                ...t,
+                                rows: [...t.rows, Array(Math.max(1, t.headers.length)).fill('')],
+                              }));
+                            }}
+                            className="p-1 text-slate-500 hover:text-slate-900 rounded cursor-pointer"
+                            title="加行"
+                          >
+                            <Plus className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              deleteOtherTable(tbl.id);
+                            }}
+                            className="p-1 text-slate-400 hover:text-red-600 rounded cursor-pointer"
+                            title="删除"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-xs border-collapse">
+                          <thead>
+                            <tr className="bg-slate-50/70 border-b border-slate-200">
+                              {tbl.headers.map((header, cIdx) => (
+                                <th key={cIdx} className="p-1 text-left min-w-[78px]">
+                                  <div className="flex items-center gap-0.5">
+                                    <input
+                                      value={header}
+                                      onFocus={() => onSelectId(tbl.id)}
+                                      onChange={(e) =>
+                                        updateOtherTable(tbl.id, (t) => {
+                                          const nextHeaders = [...t.headers];
+                                          nextHeaders[cIdx] = e.target.value;
+                                          return { ...t, headers: nextHeaders };
+                                        })
+                                      }
+                                      className="w-full px-1 py-0.5 font-medium text-slate-700 bg-transparent focus:bg-white rounded focus:outline-none"
+                                    />
+                                    {tbl.headers.length > 1 && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          updateOtherTable(tbl.id, (t) => ({
+                                            ...t,
+                                            headers: t.headers.filter((_, i) => i !== cIdx),
+                                            rows: t.rows.map((r) =>
+                                              r.filter((_, i) => i !== cIdx)
+                                            ),
+                                          }));
+                                        }}
+                                        className="text-slate-300 hover:text-red-500 cursor-pointer"
+                                        title="删列"
+                                      >
+                                        <X className="w-2.5 h-2.5" />
+                                      </button>
+                                    )}
+                                  </div>
+                                </th>
+                              ))}
+                              <th className="w-6" />
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {tbl.rows.map((row, rIdx) => (
+                              <tr key={rIdx} className="hover:bg-slate-50/60">
+                                {tbl.headers.map((_, cIdx) => (
+                                  <td key={cIdx} className="p-1">
+                                    <input
+                                      value={row[cIdx] ?? ''}
+                                      onFocus={() => onSelectId(tbl.id)}
+                                      onChange={(e) =>
+                                        updateOtherTable(tbl.id, (t) => {
+                                          const nextRows = t.rows.map((r, i) => {
+                                            if (i !== rIdx) return r;
+                                            const copy = [...r];
+                                            while (copy.length < t.headers.length) copy.push('');
+                                            copy[cIdx] = e.target.value;
+                                            return copy;
+                                          });
+                                          return { ...t, rows: nextRows };
+                                        })
+                                      }
+                                      className="w-full px-1 py-0.5 text-slate-800 bg-transparent focus:bg-white rounded focus:outline-none"
+                                    />
+                                  </td>
+                                ))}
+                                <td className="p-1 text-center">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      updateOtherTable(tbl.id, (t) => ({
+                                        ...t,
+                                        rows: t.rows.filter((_, i) => i !== rIdx),
+                                      }));
+                                    }}
+                                    className="p-0.5 text-slate-300 hover:text-red-600 cursor-pointer"
+                                    title="删行"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        </div>
+
+        {/* ============================================================
+            CATEGORY 3: 文本说明（技术要求 + 独立说明 + 分类与摘要）
+           ============================================================ */}
+        <div className="border-t-2 border-slate-200">
+          <div className="sticky top-0 z-10 flex items-center justify-between px-3.5 py-2 bg-slate-100/95 backdrop-blur-xs border-b border-slate-200">
+            <div className="flex items-center gap-2">
+              <span className="w-1 h-3.5 rounded-full bg-amber-600" />
+              <h2 className="text-xs font-bold text-slate-900 tracking-wide">文本说明</h2>
+            </div>
+            <span className="text-[11px] font-mono tabular-nums text-slate-500">
+              {extraction.technical_requirements.length + extraction.standalone_texts.length}
+            </span>
+          </div>
+
+          <div className="divide-y divide-slate-200">
+            {/* 3.1 技术要求 */}
+            <section
+              ref={(el) => {
+                sectionRefs.current.tech = el;
+              }}
+              className="px-3.5 py-3"
+            >
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <div className="flex items-center gap-1.5">
+                  <h3 className="text-[11px] font-semibold text-slate-500">技术要求</h3>
+                  <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                    {extraction.technical_requirements.length}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={addTechReq}
+                  className="inline-flex items-center gap-0.5 px-2 py-0.5 text-[11px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded transition-colors cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>新增</span>
+                </button>
+              </div>
+
+              {extraction.technical_requirements.length === 0 ? (
+                <div className="py-3 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded">
+                  暂无数据
+                </div>
+              ) : (
+                <div className="border border-slate-200 rounded-md divide-y divide-slate-100 overflow-hidden">
+                  {extraction.technical_requirements.map((req, idx) => {
+                    const rowId = `tech:${idx}`;
+                    const isSelected = selectedId === rowId;
+                    return (
+                      <div
+                        key={idx}
+                        onClick={() => onSelectId(rowId)}
+                        onMouseEnter={() => onHoverId(rowId)}
+                        onMouseLeave={() => onHoverId(null)}
+                        className={`group flex items-start transition-colors cursor-pointer ${
+                          isSelected ? 'bg-amber-50/80' : 'bg-white hover:bg-slate-50/70'
+                        }`}
+                      >
+                        <span className="w-9 shrink-0 px-2 py-1.5 text-[11px] font-mono tabular-nums text-slate-400 bg-slate-50/70 border-r border-slate-100 text-center">
+                          {idx + 1}
+                        </span>
+                        <textarea
+                          rows={1}
+                          value={req}
+                          onFocus={() => onSelectId(rowId)}
+                          onChange={(e) => updateTechReq(idx, e.target.value)}
+                          className="flex-1 min-w-0 px-2.5 py-1.5 text-xs text-slate-800 bg-transparent focus:bg-white focus:outline-none resize-y leading-relaxed"
+                        />
+                        <div className="w-7 shrink-0 flex items-center justify-center py-1.5">
+                          {isSelected && (
+                            <Crosshair className="w-3 h-3 text-amber-700 group-hover:hidden" />
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              deleteTechReq(idx);
+                            }}
+                            className="hidden group-hover:inline-flex p-0.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                            title="删除"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            {/* 3.2 独立说明 */}
+            <section
+              ref={(el) => {
+                sectionRefs.current.standalone = el;
+              }}
+              className="px-3.5 py-3"
+            >
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <div className="flex items-center gap-1.5">
+                  <h3 className="text-[11px] font-semibold text-slate-500">独立说明</h3>
+                  <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                    {extraction.standalone_texts.length}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={addStandaloneText}
+                  className="inline-flex items-center gap-0.5 px-2 py-0.5 text-[11px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded transition-colors cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>新增</span>
+                </button>
+              </div>
+
+              {extraction.standalone_texts.length === 0 ? (
+                <div className="py-3 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded">
+                  暂无数据
+                </div>
+              ) : (
+                <div className="border border-slate-200 rounded-md divide-y divide-slate-100 overflow-hidden">
+                  {extraction.standalone_texts.map((txt) => {
+                    const isSelected = selectedId === txt.id;
+                    return (
+                      <div
+                        key={txt.id}
+                        onClick={() => onSelectId(txt.id)}
+                        onMouseEnter={() => onHoverId(txt.id)}
+                        onMouseLeave={() => onHoverId(null)}
+                        className={`group flex items-center text-xs transition-colors cursor-pointer ${
+                          isSelected ? 'bg-blue-50/75' : 'bg-white hover:bg-slate-50/70'
+                        }`}
+                      >
+                        <input
+                          value={txt.type}
+                          onFocus={() => onSelectId(txt.id)}
+                          onChange={(e) => updateStandaloneText(txt.id, 'type', e.target.value)}
+                          className="w-24 shrink-0 px-2.5 py-1.5 text-slate-500 bg-slate-50/70 border-r border-slate-100 focus:bg-white focus:outline-none"
+                          placeholder="类型"
+                        />
+                        <input
+                          value={txt.text}
+                          onFocus={() => onSelectId(txt.id)}
+                          onChange={(e) => updateStandaloneText(txt.id, 'text', e.target.value)}
+                          className="flex-1 min-w-0 px-2.5 py-1.5 text-slate-800 bg-transparent focus:bg-white focus:outline-none"
+                          placeholder="内容"
+                        />
+                        <div className="w-7 shrink-0 flex items-center justify-center">
+                          {isSelected && (
+                            <Crosshair className="w-3 h-3 text-slate-600 group-hover:hidden" />
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              deleteStandaloneText(txt.id);
+                            }}
+                            className="hidden group-hover:inline-flex p-0.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                            title="删除"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            {/* 3.3 分类与摘要（AI 归纳属性，非原图定位元素） */}
+            <section
+              ref={(el) => {
+                sectionRefs.current.flags = el;
+              }}
+              onClick={() => onSelectId(null)}
+              className="px-3.5 py-3"
+            >
+              <h3 className="text-[11px] font-semibold text-slate-500 mb-2">分类与摘要</h3>
+              <div className="border border-slate-200 rounded-md divide-y divide-slate-100 overflow-hidden">
+                {(
+                  [
+                    { group: 'drawing_category' as const, label: '图纸分类' },
+                    { group: 'material_tags' as const, label: '材料规格' },
+                    { group: 'process_and_precision_flags' as const, label: '工艺精度' },
+                  ] as const
+                ).map(({ group, label }) => (
+                  <div key={group} className="flex items-start text-xs bg-white">
+                    <span className="w-24 shrink-0 px-2.5 py-2 text-slate-500 bg-slate-50/70 border-r border-slate-100 select-none">
+                      {label}
+                    </span>
+                    <div className="flex-1 min-w-0 px-2 py-1.5 flex flex-wrap items-center gap-1">
+                      {extraction.flags[group].map((tag) => (
+                        <span
+                          key={tag}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 text-[11px]"
+                        >
+                          <span>{tag}</span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              removeFlag(group, tag);
+                            }}
+                            className="text-slate-400 hover:text-red-600 cursor-pointer"
+                            aria-label={`移除 ${tag}`}
+                          >
+                            <X className="w-2.5 h-2.5" />
+                          </button>
+                        </span>
+                      ))}
+                      <input
+                        value={newTagInputs[group]}
+                        onChange={(e) =>
+                          setNewTagInputs((prev) => ({ ...prev, [group]: e.target.value }))
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            addFlag(group);
+                          }
+                        }}
+                        placeholder="+ 添加"
+                        className="w-20 min-w-[60px] flex-1 px-1.5 py-0.5 text-[11px] text-slate-700 bg-transparent focus:bg-slate-50 rounded focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                ))}
+
+                <div className="flex items-start text-xs bg-white">
+                  <span className="w-24 shrink-0 px-2.5 py-2 text-slate-500 bg-slate-50/70 border-r border-slate-100 select-none">
+                    摘要
+                  </span>
+                  <textarea
+                    rows={3}
+                    value={extraction.flags.summary}
+                    onChange={(e) =>
+                      onChange({
+                        ...extraction,
+                        flags: { ...extraction.flags, summary: e.target.value },
+                      })
+                    }
+                    placeholder="-"
+                    className="flex-1 min-w-0 px-2.5 py-1.5 text-xs text-slate-800 bg-transparent focus:bg-blue-50/20 focus:outline-none resize-y leading-relaxed"
+                  />
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
