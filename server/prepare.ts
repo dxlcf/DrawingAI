@@ -1,0 +1,145 @@
+import { readFile } from 'node:fs/promises';
+import { createCanvas, loadImage, type Canvas } from '@napi-rs/canvas';
+import UTIF from 'utif';
+import { convertDxfToPdf } from '../src/lib/dxfToPdf.ts';
+import { formatBytes, type StepId } from '../src/lib/progress.ts';
+import type { PageData, TaskInput } from '../src/lib/parseQueue.ts';
+import type { AppSettings, DrawingExtractionResult } from '../src/types/drawing.ts';
+import { CadError, convertDwg } from './cad.ts';
+import { type CustomLlmConfig } from './model.ts';
+import type { Progress } from './progress.ts';
+
+export interface AnalysisInput {
+  imageBase64: string;
+  mimeType?: string;
+  dwgBase64?: string;
+  dxfTextContext?: string;
+  fileName: string;
+  pageNumber: number;
+  llmConfig: CustomLlmConfig;
+}
+export type Analyze = (input: AnalysisInput, progress: Progress) => Promise<DrawingExtractionResult>;
+
+export interface WorkItem {
+  input: TaskInput;
+  files: string[];
+  settings: AppSettings;
+}
+
+export function preparationSteps({ format, paired }: TaskInput): StepId[] {
+  const steps: StepId[] = ['input'];
+  if (format === 'dwg' && !paired) steps.push('decode', 'pdf');
+  if (format === 'dxf') steps.push('dxf');
+  return [...steps, 'preview'];
+}
+
+
+async function renderPdf(bytes: Buffer, number: number, edge: number, signal: AbortSignal) {
+  const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const task = getDocument({ data: new Uint8Array(bytes), useSystemFonts: true });
+  try {
+    const pdf = await task.promise;
+    signal.throwIfAborted();
+    const page = await pdf.getPage(number);
+    const raw = page.getViewport({ scale: 1 });
+    const longest = Math.max(raw.width, raw.height);
+    const scale = Math.min(3.5, Math.max(1.5, edge / longest), 5000 / longest);
+    const viewport = page.getViewport({ scale });
+    const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
+    const render = page.render({
+      canvas: canvas as unknown as HTMLCanvasElement, viewport,
+      canvasContext: canvas.getContext('2d') as unknown as CanvasRenderingContext2D,
+    });
+    const cancel = () => render.cancel();
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      await render.promise;
+    } finally {
+      signal.removeEventListener('abort', cancel);
+    }
+    return { canvas, pageCount: pdf.numPages };
+  } finally {
+    await task.destroy();
+  }
+}
+
+async function renderImage(bytes: Buffer, name: string) {
+  if (/\.tiff?$/i.test(name)) {
+    const data = new Uint8Array(bytes).buffer;
+    const [ifd] = UTIF.decode(data);
+    UTIF.decodeImage(data, ifd);
+    const canvas = createCanvas(ifd.width, ifd.height);
+    const ctx = canvas.getContext('2d');
+    const rgba = ctx.createImageData(ifd.width, ifd.height);
+    rgba.data.set(UTIF.toRGBA8(ifd));
+    ctx.putImageData(rgba, 0, 0);
+    return canvas;
+  }
+  const image = await loadImage(bytes);
+  const canvas = createCanvas(image.width, image.height);
+  canvas.getContext('2d').drawImage(image, 0, 0);
+  return canvas;
+}
+
+function thumbnail(canvas: Canvas) {
+  const scale = Math.min(1, 480 / canvas.width);
+  const thumb = createCanvas(Math.max(1, Math.round(canvas.width * scale)), Math.max(1, Math.round(canvas.height * scale)));
+  const ctx = thumb.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, thumb.width, thumb.height);
+  ctx.drawImage(canvas, 0, 0, thumb.width, thumb.height);
+  return thumb.toDataURL('image/jpeg', 0.84);
+}
+
+export async function prepareDrawing(item: WorkItem, progress: Progress) {
+  const { input, files, settings } = item;
+  const { format, fileName, paired, page } = input;
+  const [source, png] = await progress.run('input', '读取已提交的图纸', async () => {
+    const data = await Promise.all(files.map((path) => readFile(path, { signal: progress.signal })));
+    if (format === 'dwg' && !/^AC10\d{2}$/.test(data[0].toString('latin1', 0, 6))) {
+      throw new CadError(400, '无效的 DWG 文件头。');
+    }
+    if (paired && data[0].length + data[1].length > 24 * 1048576) {
+      throw new CadError(413, '配对文件合计不能超过 24 MB。');
+    }
+    return data;
+  }, (data) => (paired ? 'DWG + PNG' : format.toUpperCase()) + ' · ' + formatBytes(data.reduce((n, f) => n + f.length, 0)));
+
+  let pdf: Buffer | undefined;
+  let dxfTextContext = input.dxfTextContext;
+  let dxfTextCount: number | undefined;
+  if (format === 'dwg' && !paired) {
+    pdf = await convertDwg(source, progress);
+  }
+  if (format === 'pdf') pdf = source;
+  if (format === 'dxf') {
+    const result = await progress.run('dxf', '读取 DXF 文字并出图', () =>
+      convertDxfToPdf(new File([new Uint8Array(source)], fileName),
+        () => createCanvas(1, 1) as unknown as HTMLCanvasElement),
+      (r) => r.textEntityCount + ' 条文字 · PDF ' + formatBytes(r.pdfBlob.size));
+    pdf = Buffer.from(await result.pdfBlob.arrayBuffer());
+    dxfTextContext = result.dxfTextContext;
+    dxfTextCount = result.textEntityCount;
+  }
+  const rendered = await progress.run('preview', '生成第 ' + page + ' 页预览', async () => {
+    try {
+      const { canvas, pageCount } = pdf
+        ? await renderPdf(pdf, page, format === 'dwg' ? 2400 : 1800, progress.signal)
+        : { canvas: await renderImage(png ?? source, format === 'image' ? fileName : 'page.png'), pageCount: 1 };
+      progress.signal.throwIfAborted();
+      return { imageDataUrl: canvas.toDataURL('image/png'), thumbnailDataUrl: thumbnail(canvas), pageCount };
+    } catch {
+      throw new CadError(422, '无法生成图纸预览，请检查文件和页码。');
+    }
+  }, (r) => '第 ' + page + ' / ' + r.pageCount + ' 页');
+  const data: PageData = {
+    ...rendered, activePage: page, pdfBase64: pdf?.toString('base64'), dxfTextContext, dxfTextCount,
+  };
+  const dwg = format === 'dwg' && rendered.pageCount === 1 && (paired || source.length <= 15 * 1048576);
+  const analysis: AnalysisInput = {
+    imageBase64: data.imageDataUrl, mimeType: 'image/png', fileName, pageNumber: page,
+    dwgBase64: dwg ? source.toString('base64') : undefined,
+    dxfTextContext, llmConfig: settings.llm,
+  };
+  return { data, analysis };
+}

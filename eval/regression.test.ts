@@ -132,7 +132,6 @@ test('服务端模型别名和显式配置优先级，外部自定义 URL 不继
     process.env = before;
   });
   assert.equal(resolveOpenAiConfig().modelName, 'fallback');
-  assert.equal(resolveOpenAiConfig({ provider: 'builtin_gemini' }).useOpenAi, false);
   assert.equal(
     resolveOpenAiConfig({ provider: 'openai_compatible', baseUrl: 'https://other.example' }).apiKey,
     ''
@@ -165,4 +164,44 @@ test('本地 30 份样本哈希、独立性、分组和参考答案自评', { sk
     assert.equal(label.id, s.id);
     for (const m of Object.values(measure(label, label.expected))) assert.equal(m.expected, m.hit);
   }
+});
+
+import { discoverModels, testVision, visionModels } from '../server/discovery.ts';
+
+test('模型发现优先使用输入能力，去重并区分名称推测和未知别名', () => {
+  assert.deepEqual(visionModels([
+    { id: 'vision-text', input_modalities: ['text'] },
+    { id: 'qwen-vl' }, 'alias', 'embed-embedding',
+    { id: 'custom', architecture: { input_modalities: ['image', 'text'] } },
+    'custom', null, {},
+  ]), [
+    { id: 'custom', capability: 'image' },
+    { id: 'qwen-vl', capability: 'likely' },
+    { id: 'alias', capability: 'unknown' },
+  ]);
+});
+
+test('模型发现和图片测试使用同一接口配置，鉴权失败不回显密钥', async (t) => {
+  const config = { baseUrl: 'https://8.8.8.8/v1/chat/completions/', apiKey: 'dummy', modelName: 'custom' };
+  let authorized = false;
+  let color = 'blue';
+  t.mock.method(globalThis, 'fetch', async (url: URL | string, options: RequestInit) => {
+    assert.equal(new Headers(options.headers).get('Authorization'), 'Bearer dummy');
+    assert.equal(options.redirect, 'error');
+    if (String(url).endsWith('/models')) {
+      assert.equal(String(url),'https://8.8.8.8/v1/models');
+      return authorized ? Response.json({data:['custom']}) : new Response('dummy',{status:401});
+    }
+    assert.equal(String(url),'https://8.8.8.8/v1/chat/completions');
+    const body = JSON.parse(String(options.body));
+    assert.equal(body.model,'custom');
+    assert.match(body.messages[0].content[1].image_url.url,/^data:image\/png;base64,/);
+    return Response.json({choices:[{message:{content: color}}]});
+  });
+  await assert.rejects(discoverModels(config), (err: Error) => err.message.includes('401') && !err.message.includes('dummy'));
+  authorized = true;
+  assert.equal((await discoverModels(config))[0].id,'custom');
+  await assert.rejects(testVision(config), /未正确识别/);
+  color = 'Red.';
+  await testVision(config);
 });

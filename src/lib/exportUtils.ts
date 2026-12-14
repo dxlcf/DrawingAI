@@ -1,7 +1,10 @@
 import type { BomItem, DrawingExtractionResult } from '../types/drawing';
 
 function triggerDownload(content: string, mime: string, fileName: string): void {
-  const blob = new Blob([content], { type: mime });
+  downloadFile(new Blob([content], { type: mime }), fileName);
+}
+
+export function downloadFile(blob: Blob, fileName: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -31,7 +34,7 @@ export function exportSingleBomCsv(
   parentPartNumber: string,
   parentPartName: string
 ): void {
-  const headers = ['父级图号', '父级名称', '序号', '子件图号', '名称', '材料', '数量', '单重', '备注'];
+  const headers = ['父级图号', '父级名称', '序号', '子件图号', '版本', '名称', '材料', '数量', '单重', '备注'];
   const lines = [headers.map(escapeCsvCell).join(',')];
 
   for (const item of bomItems) {
@@ -41,6 +44,7 @@ export function exportSingleBomCsv(
         parentPartName,
         item.seq,
         item.part_number,
+        item.version || '',
         item.name,
         item.material,
         item.quantity,
@@ -58,6 +62,8 @@ export function exportSingleBomCsv(
 }
 
 export interface FlatBomExportRow {
+  status?: string;
+  version?: string;
   level: number;
   parentPartNumber: string;
   seq: string;
@@ -77,12 +83,14 @@ export function exportAggregatedBomCsv(rows: FlatBomExportRow[]): void {
     '父级图号',
     '序号',
     '图号/代号',
+    '版本',
     '名称',
     '材料',
     '单套数量',
     '累计数量',
     '单重',
     '已入库图纸',
+    '关系状态',
     '备注',
   ];
   const lines = [headers.map(escapeCsvCell).join(',')];
@@ -93,12 +101,14 @@ export function exportAggregatedBomCsv(rows: FlatBomExportRow[]): void {
         r.parentPartNumber,
         r.seq,
         r.partNumber,
+        r.version || '',
         r.name,
         r.material,
         r.quantity,
         r.totalQuantity,
         r.unitWeight,
         r.linkedInKb ? '是' : '否',
+        r.status || '',
         r.notes,
       ]
         .map(escapeCsvCell)
@@ -107,6 +117,13 @@ export function exportAggregatedBomCsv(rows: FlatBomExportRow[]): void {
   }
   const csvWithBom = '\uFEFF' + lines.join('\r\n');
   triggerDownload(csvWithBom, 'text/csv;charset=utf-8', `DrawingAI_多级BOM汇总_${new Date().toISOString().slice(0, 10)}.csv`);
+}
+
+export function exportMaterialSummary(rows: FlatBomExportRow[]) {
+  const lines = [['图号/代号', '版本', '物料', '材料', '累计数量', '单重', '关系状态', '规格及备注'].join(',')];
+  for (const r of rows) lines.push([r.partNumber, r.version || '', r.name, r.material, r.totalQuantity,
+    r.unitWeight, r.status || '', r.notes].map(escapeCsvCell).join(','));
+  triggerDownload('\uFEFF' + lines.join('\r\n'), 'text/csv;charset=utf-8', 'DrawingAI_物料汇总.csv');
 }
 
 export function exportBomTreeJson(treeData: unknown): void {

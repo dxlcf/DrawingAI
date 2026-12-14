@@ -40,13 +40,32 @@ for (const name of [
 }
 
 let running = 0;
-async function limited<T>(job: () => Promise<T>) {
-  if (running >= 3) throw new CadError(429, '本地 DWG 任务已满，请稍后重试。');
-  running++;
+const waiting: Array<() => void> = [];
+async function limited<T>(job: () => Promise<T>, waitSignal?: AbortSignal) {
+  if (running < 3) running++;
+  else {
+    if (!waitSignal) throw new CadError(429, '本地 DWG 任务已满，请稍后重试。');
+    waitSignal.throwIfAborted();
+    await new Promise<void>((resolve, reject) => {
+      const resume = () => {
+        waitSignal.removeEventListener('abort', cancel);
+        resolve();
+      };
+      const cancel = () => {
+        waiting.splice(waiting.indexOf(resume), 1);
+        reject(waitSignal.reason);
+      };
+      waiting.push(resume);
+      waitSignal.addEventListener('abort', cancel, { once: true });
+    });
+  }
   try {
+    waitSignal?.throwIfAborted();
     return await job();
   } finally {
-    running--;
+    const resume = waiting.shift();
+    if (resume) resume();
+    else running--;
   }
 }
 
@@ -116,7 +135,7 @@ function render(plot?: PlotData, signal?: AbortSignal): Promise<Buffer> {
 }
 
 export const parseDwg = (data: Uint8Array, signal?: AbortSignal) =>
-  limited(() => decode('parse', data, signal));
+  limited(() => decode('parse', data, signal), signal);
 export const convertDwg = (data: Uint8Array, progress = new Progress()) =>
   limited(async () => {
     const plot = await progress.run(
@@ -131,7 +150,7 @@ export const convertDwg = (data: Uint8Array, progress = new Progress()) =>
       () => render(plot, progress.signal),
       (pdf) => '矢量 PDF · ' + formatBytes(pdf.length)
     );
-  });
+  }, progress.signal);
 
 export async function checkCad() {
   await limited(async () => {

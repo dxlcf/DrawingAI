@@ -55,7 +55,7 @@ bun run eval:review baseline-new agent-new
 2. 直接上传 `eval/dwg30/inputs/P01.dwg` 默认走本地 LibreDWG、ezdxf 和 ReportLab 转换。单页且原文件不超过 15 MB 时可带入 DWG 实体，多页或更大文件保持图像解析。
 3. 要复用原评测的页图，同时选择 `P01.dwg` 与 `P01.png`。文件名主干须相同，合计不超过 24 MB。配对上传跳过转换。原有模型分数基于样本提供的 PNG，未计入新渲染器的影响。
 
-接口 `POST /api/ai/analyze-drawing` 接受原有 `imageBase64` 和可选的 `dwgBase64`（无前缀 Base64）。使用 OpenAI 兼容模型且提供 DWG 时调用 [联合解析](../server/agent.ts)。图像和精简后的 CAD 文本发送给所配模型，DWG 二进制由本地服务读取。评分标签和参考框不发送给模型。纯图片、PDF、DXF 与显式 Gemini 保持原模式。
+接口 `POST /api/ai/analyze-drawing` 接受原有 `imageBase64` 和可选的 `dwgBase64`（无前缀 Base64）。使用 OpenAI 兼容模型且提供 DWG 时调用 [联合解析](../server/agent.ts)。图像和精简后的 CAD 文本发送给所配模型，DWG 二进制由本地服务读取。评分标签和参考框不发送给模型。纯图片、PDF、DXF 保持原模式。
 
 ## 字段与评分约定
 

@@ -23,6 +23,7 @@ export interface BomItem {
   id: string;
   seq: string;
   part_number: string;
+  version?: string;
   name: string;
   material: string;
   quantity: number;
@@ -93,6 +94,14 @@ export interface DrawingExtractionResult {
 export type SourceFileFormat = 'pdf' | 'dxf' | 'dwg' | 'image';
 
 export interface DrawingRecord {
+  projectId?: string;
+  version?: number;
+  // Legacy records predate source-file storage and already contain an extraction.
+  sourceFiles?: File[];
+  syncedJobId?: string;
+  relativePath?: string; // Folder imports only. Never used as the model or converter file name.
+  resultStatus?: 'pending' | 'parsed' | 'reviewed';
+  lastAttempt?: import('../lib/progress').ParseTrace;
   parseTrace?: import('../lib/progress').ParseTrace;
   id: string;
   fileName: string;
@@ -105,12 +114,13 @@ export interface DrawingRecord {
   dwgBase64?: string; // Single-sheet source for local entity extraction alongside the page image
   pageCount: number;
   activePage?: number;
+  dxfTextCount?: number;
   dxfTextContext?: string;
   extraction: DrawingExtractionResult;
   isDemo?: boolean;
 }
 
-export type LlmProviderMode = 'builtin_gemini' | 'openai_compatible';
+export type LlmProviderMode = 'openai_compatible';
 
 export interface LlmConfig {
   provider: LlmProviderMode;
@@ -120,7 +130,6 @@ export interface LlmConfig {
 }
 
 export interface AppSettings {
-  dwgConvertApiUrl: string;
   llm: LlmConfig;
 }
 
@@ -150,7 +159,7 @@ export interface RagMessage {
   timestamp: string;
 }
 
-export type ActiveModule = 'workspace' | 'bom' | 'knowledge';
+export type ActiveModule = 'management' | 'parsing' | 'search';
 
 export function createEmptyExtraction(): DrawingExtractionResult {
   return {

@@ -8,7 +8,7 @@ const [split = 'all', port = process.env.PORT || '3000', save] = process.argv.sl
 if (!/^\d{1,5}$/.test(port)) throw new Error('请提供服务端口');
 const base = 'http://127.0.0.1:' + port + '/api/convert/';
 const health = await (await fetch(base + 'health')).json();
-if (!health.ok || health.externalConverterConfigured) throw new Error('请先启动本地开源转换服务');
+if (!health.ok) throw new Error('应用内置 CAD 引擎未就绪');
 for (const action of ['dwg-to-json', 'dwg-to-pdf']) {
   const body = new FormData();
   body.append('file', new Blob(['invalid']), 'invalid.dwg');

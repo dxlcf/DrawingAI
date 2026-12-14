@@ -4,10 +4,19 @@ import { streamLines } from '../src/lib/progress.ts';
 import type { ModelHooks } from './progress.ts';
 
 export interface CustomLlmConfig {
-  provider?: 'builtin_gemini' | 'openai_compatible';
+  provider?: 'openai_compatible';
   baseUrl?: string;
   apiKey?: string;
   modelName?: string;
+}
+
+// Keep the provider's status separate from the message shown to the user.
+export class ModelError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
 }
 
 // ---------- Outbound URL validation (blocks loopback, private, and link-local/metadata ranges) ----------
@@ -41,19 +50,19 @@ function isPrivateOrReservedIp(ip: string): boolean {
 export async function validateExternalApiUrl(rawUrl: string): Promise<URL> {
   const trimmed = rawUrl.trim();
   if (!trimmed) {
-    throw new Error('请填写有效的 API Base URL。');
+    throw new ModelError(400, '请填写有效的 API Base URL。');
   }
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new Error('API Base URL 格式无效，请填写完整的 http(s):// 地址。');
+    throw new ModelError(400, 'API Base URL 格式无效，请填写完整的 http(s):// 地址。');
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    throw new Error('仅支持 http:// 或 https:// 协议的 API 地址。');
+    throw new ModelError(400, '仅支持 http:// 或 https:// 协议的 API 地址。');
   }
   if (parsed.username || parsed.password) {
-    throw new Error('URL 中不允许包含内嵌认证信息，请使用独立的 API Key 字段。');
+    throw new ModelError(400, 'URL 中不允许包含内嵌认证信息，请使用独立的 API Key 字段。');
   }
 
   const host = parsed.hostname.toLowerCase();
@@ -63,12 +72,12 @@ export async function validateExternalApiUrl(rawUrl: string): Promise<URL> {
     host.endsWith('.local') ||
     host.endsWith('.internal')
   ) {
-    throw new Error('出于网络安全限制，不允许请求本机或内网保留域名地址。');
+    throw new ModelError(400, '出于网络安全限制，不允许请求本机或内网保留域名地址。');
   }
 
   if (net.isIP(host)) {
     if (isPrivateOrReservedIp(host)) {
-      throw new Error('出于网络安全限制，不允许请求私有网段、环回或元数据 IP 地址。');
+      throw new ModelError(400, '出于网络安全限制，不允许请求私有网段、环回或元数据 IP 地址。');
     }
     return parsed;
   }
@@ -76,24 +85,21 @@ export async function validateExternalApiUrl(rawUrl: string): Promise<URL> {
   try {
     const addresses = await dns.lookup(host, { all: true });
     if (!addresses.length || addresses.some((a) => isPrivateOrReservedIp(a.address))) {
-      throw new Error('目标域名解析至受限私有网络地址，请求已被拒绝。');
+      throw new ModelError(400, '目标域名解析至受限私有网络地址，请求已被拒绝。');
     }
   } catch (err) {
-    if (err instanceof Error && err.message.includes('受限私有网络')) {
-      throw err;
-    }
-    throw new Error(`无法解析目标 API 域名 (${host})，请检查 URL 拼写是否正确。`);
+    if (err instanceof ModelError) throw err;
+    const status = (err as NodeJS.ErrnoException).code === 'ENOTFOUND' ? 400 : 503;
+    throw new ModelError(status, `无法解析目标 API 域名 (${host})，请检查 URL 拼写是否正确。`);
   }
 
   return parsed;
 }
 
 function buildChatCompletionsEndpoint(baseUrl: URL): string {
-  const cleanHref = baseUrl.toString().replace(/\/+$/, '');
-  if (cleanHref.endsWith('/chat/completions')) {
-    return cleanHref;
-  }
-  return `${cleanHref}/chat/completions`;
+  const path = baseUrl.pathname.replace(/\/+$/, '').replace(/\/(chat\/completions|models)$/, '');
+  baseUrl.pathname = path + '/chat/completions';
+  return baseUrl.toString();
 }
 
 // ---------- OpenAI-Compatible Chat Completions Client ----------
@@ -162,10 +168,10 @@ export async function callOpenAiCompatibleChat(
   const apiKey = options.apiKey.trim();
 
   if (!model) {
-    throw new Error('请先在系统设置中填写 Model Name（模型名称）。');
+    throw new ModelError(400, '请先在系统设置中填写 Model Name（模型名称）。');
   }
   if (!apiKey) {
-    throw new Error('请先在系统设置中填写对应模型的 API Key。');
+    throw new ModelError(400, '请先在系统设置中填写对应模型的 API Key。');
   }
 
   let streaming = !!options.onChars;
@@ -269,19 +275,21 @@ export async function callOpenAiCompatibleChat(
 
   if (!result.ok) {
     if (result.status === 401 || result.status === 403) {
-      throw new Error(
+      throw new ModelError(
+        result.status,
         `自定义模型接口鉴权失败 (HTTP ${result.status})，请检查 API Key 是否有效：${result.detail}`
       );
     }
     if (result.status === 404) {
-      throw new Error(
+      throw new ModelError(
+        result.status,
         `自定义模型接口路径或模型名称不存在 (HTTP 404)，请核对 Base URL 与 Model Name：${result.detail}`
       );
     }
     if (result.status === 429) {
-      throw new Error(`自定义模型接口触发限流或配额不足 (HTTP 429)：${result.detail}`);
+      throw new ModelError(result.status, `自定义模型接口触发限流或配额不足 (HTTP 429)：${result.detail}`);
     }
-    throw new Error(`自定义模型接口返回错误 (HTTP ${result.status})：${result.detail}`);
+    throw new ModelError(result.status, `自定义模型接口返回错误 (HTTP ${result.status})：${result.detail}`);
   }
 
   return result.content;
@@ -305,28 +313,15 @@ export function extractJsonObject(rawText: string): Record<string, unknown> {
 }
 
 export function resolveOpenAiConfig(llmConfig?: CustomLlmConfig): {
-  useOpenAi: boolean;
   baseUrl: string;
   apiKey: string;
   modelName: string;
 } {
-  const mode = llmConfig?.provider;
-  const envModel = process.env.OPENAI_MODEL_NAME?.trim() || process.env.OPENAI_MODEL?.trim();
-  if (
-    mode === 'openai_compatible' ||
-    (!mode && envModel && process.env.OPENAI_API_KEY && process.env.OPENAI_BASE_URL)
-  ) {
-    return {
-      useOpenAi: true,
-      baseUrl: llmConfig?.baseUrl?.trim() || process.env.OPENAI_BASE_URL?.trim() || '',
-      apiKey:
-        llmConfig?.apiKey?.trim() ||
-        (!llmConfig?.baseUrl?.trim() || llmConfig.baseUrl.trim() === process.env.OPENAI_BASE_URL?.trim()
-          ? process.env.OPENAI_API_KEY?.trim()
-          : '') ||
-        '',
-      modelName: llmConfig?.modelName?.trim() || envModel || '',
-    };
-  }
-  return { useOpenAi: false, baseUrl: '', apiKey: '', modelName: '' };
+  const baseUrl = llmConfig?.baseUrl?.trim() || process.env.OPENAI_BASE_URL?.trim() || '';
+  const sameEndpoint = baseUrl === process.env.OPENAI_BASE_URL?.trim();
+  return {
+    baseUrl,
+    apiKey: llmConfig?.apiKey?.trim() || (sameEndpoint ? process.env.OPENAI_API_KEY?.trim() : '') || '',
+    modelName: llmConfig?.modelName?.trim() || (sameEndpoint ? process.env.OPENAI_MODEL_NAME?.trim() || process.env.OPENAI_MODEL?.trim() : '') || '',
+  };
 }

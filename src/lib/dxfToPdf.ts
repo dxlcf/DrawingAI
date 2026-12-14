@@ -411,13 +411,16 @@ function flattenEntities(
  * Parses a DXF file, extracts TEXT/MTEXT/DIMENSION entities as AI context,
  * renders vector CAD geometry + crisp text into a standardized PDF Blob via jsPDF.
  */
-export async function convertDxfToPdf(file: File): Promise<DxfConversionResult> {
+export async function convertDxfToPdf(
+  file: File,
+  makeCanvas = () => document.createElement('canvas')
+): Promise<DxfConversionResult> {
   const buffer = await file.arrayBuffer();
   const content = decodeDxfBuffer(buffer);
   const { entities: rawEntities, blocks } = parseDxf(content);
   const entities = flattenEntities(rawEntities, blocks);
 
-  // Extract TEXT / MTEXT / DIMENSION entities for Gemini context
+  // Extract TEXT / MTEXT / DIMENSION entities for model context
   const textLines: string[] = [];
   for (const e of entities) {
     if (e.type === 'TEXT' && e.text) {
@@ -504,7 +507,7 @@ export async function convertDxfToPdf(file: File): Promise<DxfConversionResult> 
 
   if (hasNonAsciiText) {
     // High-resolution crisp rendering (2520 x 1782 px) for full CJK & engineering symbol fidelity inside PDF
-    const canvas = document.createElement('canvas');
+    const canvas = makeCanvas();
     const pxPerMm = 6;
     canvas.width = pageW * pxPerMm;
     canvas.height = pageH * pxPerMm;

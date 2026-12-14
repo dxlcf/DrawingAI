@@ -39,6 +39,7 @@ const OPENAI_JSON_STRUCTURE_GUIDE = `
     {
       "seq": "1",
       "part_number": "子件图号或国标代号",
+      "version": "明细中明确指定的子图版本，未指定留空",
       "name": "子件名称",
       "material": "材料",
       "quantity": 1,
@@ -163,6 +164,7 @@ export function normalizeExtraction(parsed: Record<string, unknown>): DrawingExt
           id: `bom-${Date.now()}-${idx}`,
           seq: String(item?.seq ?? idx + 1),
           part_number: String(item?.part_number ?? ''),
+          version: String(item?.version ?? ''),
           name: String(item?.name ?? ''),
           material: String(item?.material ?? ''),
           quantity: Number.isFinite(Number(item?.quantity)) ? Number(item?.quantity) : 1,

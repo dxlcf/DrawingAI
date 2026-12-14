@@ -602,6 +602,7 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
                       <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
                         <th className="py-1.5 px-1.5 text-left font-medium w-10">序号</th>
                         <th className="py-1.5 px-1.5 text-left font-medium min-w-[105px]">图号</th>
+                        <th className="py-1.5 px-1.5 text-left font-medium min-w-14">版本</th>
                         <th className="py-1.5 px-1.5 text-left font-medium min-w-[95px]">名称</th>
                         <th className="py-1.5 px-1.5 text-left font-medium min-w-[70px]">材料</th>
                         <th className="py-1.5 px-1.5 text-right font-medium w-12">数量</th>
@@ -640,6 +641,15 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
                                   updateBomRow(item.id, 'part_number', e.target.value)
                                 }
                                 className="w-full px-1 py-0.5 font-mono text-slate-900 bg-transparent focus:bg-white rounded focus:outline-none"
+                              />
+                            </td>
+                            <td className="p-1">
+                              <input
+                                value={item.version ?? ''}
+                                aria-label="子图版本"
+                                onFocus={() => onSelectId(rowId)}
+                                onChange={(e) => updateBomRow(item.id, 'version', e.target.value)}
+                                className="w-full px-1 py-0.5 font-mono bg-transparent focus:bg-white rounded focus:outline-none"
                               />
                             </td>
                             <td className="p-1">

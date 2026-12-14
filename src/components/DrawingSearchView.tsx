@@ -3,7 +3,6 @@ import {
   Search,
   SlidersHorizontal,
   Send,
-  Trash2,
   ExternalLink,
   MessageSquare,
   Loader2,
@@ -12,11 +11,13 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import type { AppSettings, DrawingRecord, RagMessage } from '../types/drawing';
+import { relationLabels, type BomGraph } from '../types/bom';
+import { sheetName } from '../lib/bom';
 
-interface KnowledgeRagViewProps {
+interface DrawingSearchViewProps {
+  graph?: BomGraph;
   drawings: DrawingRecord[];
   onOpenDrawing: (record: DrawingRecord) => void;
-  onDeleteDrawing: (id: string) => Promise<void>;
   settings: AppSettings;
   onOpenSettings: () => void;
 }
@@ -24,13 +25,13 @@ interface KnowledgeRagViewProps {
 const SAMPLE_PROMPTS = [
   '查询机械过滤器 GL-2026-301 的设计数据表参数和全部管口表规格',
   '找出所有使用45号钢且粗糙度小于Ra1.6的轴类零件，并对比它们的关键配合尺寸',
-  '汇总行星减速器输出端装配体的全部BOM物料与技术特性参数表内容',
+  '按总装汇总多级 BOM 的物料用量，并列出需要确认的子图',
 ];
 
-export const KnowledgeRagView: React.FC<KnowledgeRagViewProps> = ({
+export const DrawingSearchView: React.FC<DrawingSearchViewProps> = ({
+  graph,
   drawings,
   onOpenDrawing,
-  onDeleteDrawing,
   settings,
   onOpenSettings,
 }) => {
@@ -47,7 +48,7 @@ export const KnowledgeRagView: React.FC<KnowledgeRagViewProps> = ({
     {
       id: 'welcome',
       role: 'model',
-      text: '已接入当前知识库图纸数据，可直接提问检索或对比。',
+      text: '可对当前项目的已解析图纸和 BOM 装配关系提问。问答范围不受左侧筛选条件影响。',
       timestamp: new Date().toISOString(),
     },
   ]);
@@ -55,6 +56,21 @@ export const KnowledgeRagView: React.FC<KnowledgeRagViewProps> = ({
   const [isSending, setIsSending] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
+
+  const relations = useMemo(() => {
+    const docs = new Map(graph?.sheets.map(d => [d.id, d]));
+    const map = new Map(drawings.map(d => [d.id, { parents: [] as string[], children: [] as string[] }]));
+    for (const edge of graph?.links ?? []) {
+      const parent = docs.get(edge.parent);
+      const child = edge.child && docs.get(edge.child);
+      if (!parent || !map.has(parent.id)) continue;
+      const item = parent.items[edge.index];
+      const target = child && map.has(child.id) ? sheetName(child) + ' / ' + child.file : '';
+      map.get(parent.id)!.children.push([item.seq, item.name, '×' + item.quantity, relationLabels[edge.status], target].join(' '));
+      if (child) map.get(child.id)?.parents.push(sheetName(parent) + ' / ' + parent.file);
+    }
+    return map;
+  }, [drawings, graph]);
 
   // Extract distinct materials and all FLAG tags across stored drawings
   const { allMaterials, allFlags } = useMemo(() => {
@@ -118,9 +134,12 @@ export const KnowledgeRagView: React.FC<KnowledgeRagViewProps> = ({
             tb.part_name,
             tb.material,
             d.fileName,
+            ...relations.get(d.id)!.parents,
+            ...relations.get(d.id)!.children,
             d.extraction.flags.summary,
             ...d.extraction.technical_requirements,
             ...d.extraction.semantic_dimensions.map((s) => `${s.semantic_key} ${s.value}`),
+            ...d.extraction.bom_items.flatMap((item) => [item.part_number, item.name, item.material, item.notes]),
             ...tableText,
           ]
             .join(' ')
@@ -168,18 +187,13 @@ export const KnowledgeRagView: React.FC<KnowledgeRagViewProps> = ({
         };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
-  }, [drawings, keyword, selectedMaterial, selectedFlags, dimKeyword, dimMin, dimMax]);
+  }, [drawings, relations, keyword, selectedMaterial, selectedFlags, dimKeyword, dimMin, dimMax]);
 
   const handleOpenByPartNumber = (partNo: string) => {
     const target = partNo.trim().toUpperCase();
-    const found = drawings.find(
-      (d) =>
-        d.extraction.title_block.part_number.trim().toUpperCase() === target ||
-        d.fileName.toUpperCase().includes(target)
-    );
-    if (found) {
-      onOpenDrawing(found);
-    }
+    const found = drawings.filter(d => d.extraction.title_block.part_number.trim().toUpperCase() === target);
+    if (found.length === 1) onOpenDrawing(found[0]);
+    else { resetFilters(); setKeyword(partNo); }
   };
 
   const handleSendRag = async (overrideText?: string) => {
@@ -202,7 +216,8 @@ export const KnowledgeRagView: React.FC<KnowledgeRagViewProps> = ({
     try {
       // Inject lightweight structured JSON corpus (strip heavy base64 images/PDFs)
       const corpus = drawings.map((d) => ({
-        file_name: d.fileName,
+        file_name: d.relativePath || d.fileName,
+        bom_relations: relations.get(d.id),
         title_block: d.extraction.title_block,
         bom_items: d.extraction.bom_items.map(({ id: _id, ...rest }) => rest),
         other_tables: (d.extraction.other_tables || []).map(
@@ -232,7 +247,7 @@ export const KnowledgeRagView: React.FC<KnowledgeRagViewProps> = ({
 
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || `RAG 查询失败 (HTTP ${res.status})`);
+        throw new Error(data.error || `智能问答失败 (HTTP ${res.status})`);
       }
 
       const aiMsg: RagMessage = {
@@ -272,7 +287,7 @@ export const KnowledgeRagView: React.FC<KnowledgeRagViewProps> = ({
                 type="button"
                 onClick={() => handleOpenByPartNumber(partNo)}
                 disabled={!exists}
-                title={exists ? `点击在工作台打开图纸 ${partNo}` : `未在当前知识库中找到 ${partNo}`}
+                title={exists ? `点击查看解析结果 ${partNo}` : `未在当前图纸库中找到 ${partNo}`}
                 className={`inline-flex items-center gap-1 mx-0.5 px-1.5 py-0.5 rounded font-mono text-[11px] font-semibold align-baseline transition-colors ${
                   exists
                     ? 'bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-600 hover:text-white cursor-pointer'
@@ -341,10 +356,10 @@ export const KnowledgeRagView: React.FC<KnowledgeRagViewProps> = ({
       <header className="flex items-center justify-between gap-4 px-6 py-3 bg-white border-b border-slate-200 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <h1 className="text-base font-semibold text-slate-900 whitespace-nowrap shrink-0">
-            知识库与混合 RAG 检索
+            图纸检索
           </h1>
           <span className="hidden md:inline text-xs text-slate-500">
-            · 已归档 <span className="font-mono tabular-nums text-slate-800">{drawings.length}</span> 份全要素工程图纸
+            · 可检索 <span className="font-mono tabular-nums text-slate-800">{drawings.length}</span> 份图纸
           </span>
         </div>
 
@@ -359,9 +374,9 @@ export const KnowledgeRagView: React.FC<KnowledgeRagViewProps> = ({
       </header>
 
       {/* Dual-Column Layout: Left Structured KB & Precision Filter + Right AI RAG Chat */}
-      <div className="flex-1 min-h-0 p-4 grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-4 flex flex-col lg:grid lg:grid-cols-12 gap-4">
         {/* LEFT 7 COLS: Structured Precision Filtering + Archive Grid */}
-        <div className="lg:col-span-7 flex flex-col min-h-0 gap-4">
+        <div className="lg:col-span-7 flex flex-col min-h-0 max-lg:shrink-0 gap-4">
           {/* Precision Filter Panel */}
           <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3 shrink-0">
             <div className="flex items-center justify-between">
@@ -382,7 +397,7 @@ export const KnowledgeRagView: React.FC<KnowledgeRagViewProps> = ({
                   type="text"
                   value={keyword}
                   onChange={(e) => setKeyword(e.target.value)}
-                  placeholder="搜索图号、名称、附表或技术要求"
+                  placeholder="搜索图号、名称、物料、父子图或技术要求"
                   className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-md focus:outline-none focus:border-blue-600"
                 />
               </div>
@@ -439,8 +454,8 @@ export const KnowledgeRagView: React.FC<KnowledgeRagViewProps> = ({
             {/* Row 3: Interactive Multi-Select FLAG Filter Buttons */}
             {allFlags.length > 0 && (
               <div className="pt-2 border-t border-slate-100">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] text-slate-500 mr-1">FLAG 筛选：</span>
+                <div className="flex max-h-32 flex-wrap items-center gap-1.5 overflow-y-auto">
+                  <span className="text-[11px] text-slate-500 mr-1">图纸标签</span>
                   {allFlags.map((flag) => {
                     const active = selectedFlags.includes(flag);
                     return (
@@ -464,10 +479,10 @@ export const KnowledgeRagView: React.FC<KnowledgeRagViewProps> = ({
           </div>
 
           {/* Drawing Archive Cards */}
-          <div className="flex-1 overflow-y-auto space-y-3 pr-0.5">
+          <div className="max-lg:max-h-[60dvh] lg:flex-1 overflow-y-auto space-y-3 pr-0.5">
             {filteredItems.length === 0 ? (
               <div className="bg-white border border-slate-200 rounded-lg p-10 text-center text-sm text-slate-500">
-                没有找到符合当前筛选条件的工程图纸，请放宽数值范围或清除部分 FLAG 标签。
+                {drawings.length ? '没有找到符合条件的图纸，请调整筛选条件。' : '暂无可检索的图纸，请先在图纸管理中选择图纸并开始解析。'}
               </div>
             ) : (
               filteredItems.map(({ record, matchedDims, isDimFiltered }) => {
@@ -486,7 +501,7 @@ export const KnowledgeRagView: React.FC<KnowledgeRagViewProps> = ({
                       type="button"
                       onClick={() => onOpenDrawing(record)}
                       className="sm:w-44 h-32 rounded border border-slate-200 bg-slate-50 overflow-hidden shrink-0 cursor-pointer group relative"
-                      title="点击在工作台打开图纸"
+                      title="点击查看解析结果"
                     >
                       <img
                         src={record.thumbnailDataUrl || record.imageDataUrl}
@@ -517,7 +532,12 @@ export const KnowledgeRagView: React.FC<KnowledgeRagViewProps> = ({
                                   <span className="font-mono">比例 {tb.scale}</span>
                                 </>
                               )}
-                              {tb.version && (
+                            {!!relations.get(record.id)?.parents.length && (
+                              <span className="text-blue-700" title={relations.get(record.id)!.parents.join('、')}>
+                                用于 {relations.get(record.id)!.parents.length} 项装配
+                              </span>
+                            )}
+                            {tb.version && (
                                 <>
                                   <span aria-hidden="true">·</span>
                                   <span className="font-mono">{tb.version}</span>
@@ -540,16 +560,8 @@ export const KnowledgeRagView: React.FC<KnowledgeRagViewProps> = ({
                               onClick={() => onOpenDrawing(record)}
                               className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded transition-colors cursor-pointer"
                             >
-                              <span>打开审核</span>
+                              <span>查看结果</span>
                               <ExternalLink className="w-3 h-3" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void onDeleteDrawing(record.id)}
-                              className="p-1.5 text-slate-400 hover:text-red-600 rounded transition-colors cursor-pointer"
-                              title="从知识库删除"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
                         </div>
@@ -607,7 +619,7 @@ export const KnowledgeRagView: React.FC<KnowledgeRagViewProps> = ({
             <div className="flex items-center gap-2 min-w-0">
               <MessageSquare className="w-4 h-4 text-blue-600 shrink-0" />
               <h2 className="text-sm font-semibold text-slate-900 whitespace-nowrap">
-                AI RAG 工程问答
+                AI 智能问答
               </h2>
             </div>
             <button
@@ -616,9 +628,7 @@ export const KnowledgeRagView: React.FC<KnowledgeRagViewProps> = ({
               className="text-[11px] font-mono text-slate-500 hover:text-blue-700 truncate max-w-[180px] transition-colors cursor-pointer"
               title="点击切换 AI 模型引擎"
             >
-              {settings.llm.provider === 'openai_compatible'
-                ? `模型: ${settings.llm.modelName || '未填写'}`
-                : '模型: 内置 Gemini'}
+              模型 · {settings.llm.modelName || '服务端默认'}
             </button>
           </div>
 
@@ -646,7 +656,7 @@ export const KnowledgeRagView: React.FC<KnowledgeRagViewProps> = ({
             {isSending && (
               <div className="flex items-center gap-2 text-xs text-slate-500 px-2">
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
-                <span>正在检索全库图纸 JSON 语料并生成对比分析...</span>
+                <span>正在根据图纸解析结果生成回答…</span>
               </div>
             )}
 
@@ -696,7 +706,7 @@ export const KnowledgeRagView: React.FC<KnowledgeRagViewProps> = ({
               disabled={isSending || drawings.length === 0}
               placeholder={
                 drawings.length === 0
-                  ? '请先保存至少一张图纸到知识库...'
+                  ? '请先完成至少一份图纸的解析'
                   : '输入自然语言提问，如：对比所有45号钢轴类零件的轴承段尺寸...'
               }
               className="flex-1 px-3 py-2 text-xs border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"

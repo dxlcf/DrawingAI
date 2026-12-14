@@ -31,6 +31,17 @@ export async function loadPdfFromBlob(blob: Blob): Promise<LoadedPdfHandle> {
   return loadPdfFromBytes(new Uint8Array(buf));
 }
 
+export async function renderStoredPage(pdfBase64: string, number: number) {
+  const { pdfDoc } = await loadPdfFromBytes(base64ToUint8Array(pdfBase64));
+  try {
+    const { imageDataUrl } = await renderPdfPageToDataUrl(pdfDoc, number);
+    const thumbnailDataUrl = await createThumbnailFromDataUrl(imageDataUrl);
+    return { imageDataUrl, thumbnailDataUrl, activePage: number };
+  } finally {
+    void pdfDoc.loadingTask.destroy();
+  }
+}
+
 export async function renderPdfPageToDataUrl(
   pdfDoc: pdfjsLib.PDFDocumentProxy,
   pageNumber: number,

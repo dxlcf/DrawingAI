@@ -1,0 +1,282 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { DatabaseSync } from 'node:sqlite';
+import { test, type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import express from 'express';
+import { projectSheet, reconcile } from '../server/bomRules.ts';
+import { TaskQueue } from '../server/taskQueue.ts';
+import { DrawingStore } from '../server/drawingStore.ts';
+import { bomIssues, expandBom, exportTree, visibleRows } from '../src/lib/bom.ts';
+import { createEmptyExtraction, type BomItem, type DrawingRecord } from '../src/types/drawing.ts';
+import type { BomGraph } from '../src/types/bom.ts';
+
+function item(part_number: string, quantity = 1, name = part_number): BomItem {
+  return { id: '', seq: '', part_number, name, quantity, notes: '', material: '', unit_weight: '' };
+}
+
+function drawing(id: string, number: string, items: BomItem[] = [], version = ''): DrawingRecord {
+  const extraction = createEmptyExtraction();
+  extraction.title_block = { ...extraction.title_block, part_number: number, part_name: id, version };
+  extraction.bom_items = items.map((v,i) => ({ ...v, seq: String(i + 1), id: 'row-' + i }));
+  return { id, fileName: id + '.png', resultStatus: 'parsed', sourceFormat: 'image', pageCount: 1,
+    imageDataUrl: '', thumbnailDataUrl: '', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), extraction };
+}
+
+function build(...records: DrawingRecord[]): BomGraph {
+  const sheets = records.map(r => projectSheet(r)!);
+  return { projectId: 'default', revision: 0, sheets, links: reconcile(sheets, [], new Set()) };
+}
+
+test('装配有向图按路径乘算，一个子装配不重复作为总装，汇总保留无图物料与不同规格', () => {
+  const graph = build(
+    drawing('设备', 'A', [item('Ｂ – 01', 2), item('C', 3), item('GB/T 6170', 5)]),
+    drawing('组件1', 'b-01', [item('Z', 3), { ...item('', 2, '垫片'), notes: 'M8' }]),
+    drawing('组件2', 'C', [item('Z', 5), { ...item('', 2, '垫片'), notes: 'M6' }, { ...item('', 0, '外购件') }]),
+    drawing('零件', 'Z'));
+  const { rows, summary } = expandBom(graph);
+  assert.equal(rows.filter(r => !r.level).length, 1);
+  assert.equal(summary.length, 5);
+  assert.equal(summary.find(r => r.sheetId === '零件')?.totalQuantity, 21);
+  assert.equal(summary.find(r => r.status === '标准件')?.totalQuantity, 5);
+  assert.equal(summary.find(r => r.status === '外购件')?.totalQuantity, 0);
+  assert.equal(expandBom(graph, '组件2').summary.find(r => r.sheetId === '零件')?.totalQuantity, 5);
+  const exported = exportTree(rows);
+  assert.equal(exported[0].children[0].children[0].totalQuantity, 6);
+  assert.ok(!JSON.stringify(exported).includes('candidates'));
+  assert.equal(visibleRows(rows, '', new Set([rows[0].path]), true).length, 1);
+  assert.deepEqual(visibleRows(rows, 'M6', new Set(), true).map(r => r.level), [0,1,2]);
+});
+
+test('同号和版本不符不能自动选图，材料矛盾、文件名、明确版本、缺图与循环可区分', () => {
+  const graph = build(
+    drawing('父', 'A', [item('P'), { ...item('P'), version: '2' }, { ...item('P'), notes: '版本 3' },
+      item('N'), item('A'), item('', 1, '盖板'), item('B')]),
+    drawing('盖板1','P', [], '1'), drawing('盖板2','P', [], '2'), drawing('子','B',[item('A')]));
+  assert.deepEqual(graph.links.map(e => e.status), ['conflict','auto','conflict','missing','cycle','review','auto','cycle']);
+  assert.equal(graph.links[1].child, '盖板2');
+  assert.equal(graph.links[5].candidates.length, 2);
+  assert.ok(bomIssues(graph).some(i => i.label === '同图号多版本'));
+  assert.ok(expandBom(graph).rows.length < 15);
+  assert.ok(!expandBom(graph).summary.some(r => r.status === '循环引用'));
+  const p = drawing('P', 'P', [{ ...item('D'), material: '钢' }]), d = drawing('D','D');
+  d.extraction.title_block.material = '铝';
+  assert.equal(build(p,d).links[0].status, 'review');
+  assert.equal(build(p,d,drawing('D2','D')).links[0].child, undefined);
+});
+
+test('人工确认跨重解析、数量变更和明细重排保留，源明细或目标版本改变后要求复核', () => {
+  const a = drawing('a','A',[item('',1,'盖板'),item('X')]);
+  const b = drawing('b','B');
+  const first = build(a,b);
+  const saved = reconcile(first.sheets, [], new Set(), { mode:'link', key:first.links[0].key, child:'b' });
+  const again = a.extraction.bom_items.reverse();
+  again[1].quantity = 4;
+  again[1].id = 'new';
+  const rerun = () => reconcile([projectSheet(a)!, projectSheet(b)!], saved, new Set(['a','b']));
+  assert.equal(rerun()[1].status, 'manual');
+  again[1].seq = '3';
+  again[0].seq = '1';
+  again[0].id = 'new-2';
+  assert.deepEqual(rerun().map(e => e.status), ['missing','manual']);
+  again[1].seq = '1';
+  again[0].seq = '2';
+  again[1].name = '底板';
+  assert.equal(rerun()[1].status,'stale');
+  again[1].name = '盖板';
+  b.extraction.title_block.version = 'B';
+  assert.equal(rerun()[1].status,'stale');
+});
+
+test('旧图纸库一次性迁移，保留原记录版本，跳过已删除和未解析图纸', () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE drawings (id TEXT PRIMARY KEY, version INTEGER, record TEXT, updated TEXT)');
+  const insert = db.prepare("INSERT INTO drawings VALUES (?,7,?,'2026-01-01')");
+  insert.run('a',JSON.stringify(drawing('a','A',[item('B')])));
+  insert.run('b',JSON.stringify(drawing('b','B')));
+  insert.run('c',null);
+  insert.run('d',JSON.stringify({ ...drawing('d','B'),resultStatus:'pending' }));
+  const store = new DrawingStore(db);
+  assert.equal(store.read('a')?.projectId,'default');
+  assert.equal(store.read('a')?.version,7);
+  assert.equal(store.projects.graph('default').links[0].child,'b');
+  assert.equal(new DrawingStore(db).projects.list()[0].count,3);
+  db.close();
+});
+
+async function fixture(t: TestContext) {
+  const queue = new TaskQueue(':memory:', async () => createEmptyExtraction(), String);
+  const app = express();
+  app.use(express.json());
+  const projects = queue.library.projects;
+  app.use('/drawings',queue.library.routes());
+  app.use('/projects',projects.routes(() => queue.pump()));
+  const server = app.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(() => { server.close(); queue.close(); });
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const request = fetch;
+  const call = (path:string, body?:unknown, method='POST', extra: Record<string,string> = {}) =>
+    request('http://127.0.0.1:' + addr.port + '/' + path, { method,
+      headers: { 'X-Drawing-Library':'shared', ...(body instanceof FormData ? {} : { 'Content-Type':'application/json' }), ...extra },
+      body: body instanceof FormData ? body : JSON.stringify(body) });
+  async function add(record: DrawingRecord) {
+    const form = new FormData();
+    form.append('record',JSON.stringify(record));
+    form.append('info','[]');
+    assert.equal((await call('drawings',form)).status,201);
+  }
+  const graph = () => projects.graph('default');
+  const submit = (parents?: string[]) => call('projects/default/bom/build',{
+    parents, revision:graph().revision, llm:{ apiKey:'test-only-secret',baseUrl:'https://192.0.2.1/v1',modelName:'test' },
+  });
+  const job = () => projects.list()[0].job!;
+  const wait = async () => {
+    for (let n=0; n<200 && ['queued','running'].includes(job().status); n++) await delay(5);
+    return job();
+  };
+  return { call, add, graph, projects, queue, submit, job, wait };
+}
+
+test('跨项目移动原子生效，拒绝跨项目确认、过期请求和循环，删除后保留人工复核状态', async t => {
+  const { call,add,graph,projects,queue } = await fixture(t);
+  const { id } = await (await call('projects',{ name:'项目乙' })).json();
+  await add(drawing('a','A',[item('B')]));
+  await add({ ...drawing('b','B',[item('',1,'组件')]), projectId:id });
+  assert.equal(graph().links[0].status,'missing');
+  const decide = (i:number,child:string,revision=graph().revision) => call('projects/default/bom/decision',
+    {revision,choice:{key:graph().links[i].key,mode:'link',child}});
+  assert.equal((await decide(0,'b')).status,409);
+  const move = (records:unknown[]) => call('projects/'+id+'/move',{to:'default',records});
+  assert.equal((await move([{id:'b',version:1},{id:'none',version:1}])).status,409);
+  assert.equal(projects.graph(id).sheets.length,1);
+  assert.equal((await move([{id:'b',version:1}])).status,204);
+  assert.equal(queue.library.read('b')?.projectId,'default');
+  assert.equal(graph().links[0].child,'b');
+  assert.equal((await decide(1,'a')).status,409);
+  assert.equal((await decide(0,'b',0)).status,409);
+  assert.equal((await decide(0,'b')).status,204);
+  assert.equal(graph().links[0].status,'manual');
+  assert.equal((await call('drawings/b',undefined,'DELETE',{'If-Match':'2'})).status,204);
+  assert.equal(graph().links[0].status,'stale');
+  assert.equal(graph().links[0].child,undefined);
+  assert.equal((await call('projects/'+id,undefined,'DELETE')).status,204);
+});
+
+test('独立 BOM 任务只发送选中父图的待确认候选，拒绝越界建议，推荐不自动建边', async t => {
+  const { add,graph,submit,wait,projects } = await fixture(t);
+  let calls = 0;
+  t.mock.method(globalThis,'fetch',async (_url:unknown,init:RequestInit) => {
+    calls++;
+    const query = JSON.parse(JSON.parse(String(init.body)).messages[1].content);
+    assert.equal(query.length,1);
+    assert.equal(query[0].parent.number,'A');
+    const picks = [{row:0,option:12,confidence:1,reason:'无效'}, {row:0,option:0,confidence:0.9,reason:'同名'}];
+    return Response.json({choices:[{message:{content:JSON.stringify({picks})}}]});
+  });
+  await add(drawing('a','A',[item('',1,'盖板'),item('B')]));
+  await add({ ...drawing('盖板','B'),id:'b' });
+  await add(drawing('c','C',[item('',1,'盖板')]));
+  assert.equal((await submit(['a'])).status,202);
+  assert.equal((await wait()).status,'done');
+  assert.equal(calls,1);
+  assert.equal(graph().links[0].candidates[0].ai?.reason,'同名');
+  assert.equal(graph().links[0].child,undefined);
+  assert.equal(graph().links[1].child,'b');
+  assert.ok(!graph().links[2].candidates[0].ai);
+  assert.ok(!JSON.stringify(projects.list()).includes('test-only-secret'));
+  assert.ok(!JSON.stringify(graph()).includes('test-only-secret'));
+});
+
+test('构建中校对、取消或上游失败均保留已保存关系，过期结果不落库', async t => {
+  const { add,graph,submit,wait,call,job } = await fixture(t);
+  await add(drawing('a','A',[item('',1,'盖板')]));
+  await add({ ...drawing('盖板','B'),id:'b' });
+  let release!: () => void;
+  let fail = false;
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  t.mock.method(globalThis, 'fetch', async (_url:unknown, init:RequestInit) => {
+    if (fail) {
+      await delay(300,undefined,{signal:init.signal!});
+      return new Response('test-only-secret',{status:401});
+    }
+    await blocked;
+    init.signal?.throwIfAborted();
+    return Response.json({ choices:[{message:{content:'{"picks":[]}'}}] });
+  });
+  await submit();
+  assert.equal(job().status,'running');
+  const choice = { key:graph().links[0].key,mode:'leaf' };
+  assert.equal((await call('projects/default/bom/decision',{ revision:graph().revision,choice })).status,204);
+  release();
+  assert.equal((await wait()).status,'error');
+  assert.equal(graph().links[0].status,'leaf');
+  assert.equal((await call('projects/default/bom/decision',{ revision:graph().revision,choice:{...choice,mode:'reset'} })).status,204);
+  fail = true;
+  await submit();
+  assert.equal((await call('projects/default/bom/stop',{job:job().id})).status,204);
+  assert.equal((await wait()).status,'stopped');
+  await submit();
+  assert.equal((await wait()).status,'error');
+  assert.ok(!JSON.stringify(job()).includes('test-only-secret'));
+  assert.equal(graph().links[0].status,'review');
+});
+
+test('校对引起的增量更新只改变相关父图，唯一图号及已确认物料不请求模型', async t => {
+  const { add, graph, call, submit, wait } = await fixture(t);
+  let calls = 0;
+  t.mock.method(globalThis,'fetch',async () => { calls++; throw new Error('unexpected'); });
+  await add(drawing('a','A',[item('B'),item('GB/T 6170')]));
+  await add(drawing('b','B'));
+  await add(drawing('c','C',[item('D')]));
+  const before = graph().links[2];
+  assert.equal((await submit()).status,202);
+  assert.equal((await wait()).status,'done');
+  assert.equal(calls,0);
+  const revision = graph().revision;
+  await call('drawings/b',{version:1,extraction:drawing('b','Z').extraction},'PATCH');
+  assert.ok(graph().revision > revision);
+  assert.equal(graph().links[0].child,undefined);
+  assert.deepEqual(graph().links[2],before);
+  await call('drawings/b',{version:2,extraction:drawing('b','B').extraction},'PATCH');
+  assert.equal(graph().links[0].child,'b');
+  const choice = { key:graph().links[0].key,mode:'leaf' };
+  await call('projects/default/bom/decision',{ revision:graph().revision,choice });
+  await submit();
+  assert.equal((await wait()).status,'done');
+  assert.equal(graph().links[0].status,'leaf');
+  assert.equal(calls,0);
+});
+
+test('人工确认随 SQLite 保存，重启后中断的构建不重发模型请求', async () => {
+  const db = new DatabaseSync(':memory:');
+  const insertStore = new DrawingStore(db);
+  const a = drawing('a','A',[item('B')]), b = drawing('b','B');
+  for (const record of [a,b]) {
+    db.prepare('INSERT INTO drawings VALUES(?,1,?,?)').run(record.id,JSON.stringify(record),record.updatedAt);
+    insertStore.projects.add(record,'default');
+  }
+  const graph = insertStore.projects.graph('default');
+  const app = express();
+  app.use(express.json(),insertStore.projects.routes(() => {}));
+  const server = app.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    const post = (route:string,body:unknown) => fetch('http://127.0.0.1:'+address.port+'/default/bom/'+route,
+      {method:'POST',headers:{'Content-Type':'application/json','X-Drawing-Library':'shared'},body:JSON.stringify(body)});
+    const choice={key:graph.links[0].key,mode:'link',child:'b'};
+    assert.equal((await post('decision',{revision:graph.revision,choice})).status,204);
+    assert.equal((await post('build',{revision:graph.revision+1,llm:{apiKey:'test-only-secret'}})).status,202);
+    assert.equal(insertStore.projects.list()[0].job?.status,'queued');
+    insertStore.projects.close();
+    const reopened = new DrawingStore(db);
+    const edge = reopened.projects.graph('default').links[0];
+    assert.equal(edge.status,'manual');
+    assert.equal(edge.child,'b');
+    assert.equal(reopened.projects.list()[0].job?.status,'error');
+    assert.ok(!JSON.stringify(db.prepare('SELECT * FROM projects').all()).includes('test-only-secret'));
+  } finally { server.close(); db.close(); }
+});

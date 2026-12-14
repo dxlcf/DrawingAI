@@ -22,6 +22,7 @@ import type {
 } from '../types/drawing';
 
 interface DrawingCanvasProps {
+  previewOnly?: boolean;
   imageDataUrl: string;
   fileName: string;
   pageCount: number;
@@ -105,6 +106,7 @@ function boxesNearlyEqual(a?: Box2D, b?: Box2D): boolean {
 }
 
 export const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
+  previewOnly,
   imageDataUrl,
   fileName,
   pageCount,
@@ -320,10 +322,8 @@ export const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
             <RotateCcw className="w-4 h-4" />
           </button>
 
-          <div className="h-4 w-px bg-slate-200 mx-0.5" />
-
           {/* Dual Layer Controls: Hovering "版面解析" reveals region partition list & boxes */}
-          <div className="flex items-center gap-1 p-0.5 bg-slate-200/70 rounded-md">
+          {!previewOnly && <div className="flex items-center gap-1 p-0.5 bg-slate-200/70 rounded-md">
             <div
               className="relative"
               onMouseEnter={() => setLayoutMenuOpen(true)}
@@ -435,7 +435,7 @@ export const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
               <span>尺寸标注</span>
               <span className="font-mono text-[10px] opacity-80">{dimensions.length}</span>
             </button>
-          </div>
+          </div>}
 
         </div>
       </div>

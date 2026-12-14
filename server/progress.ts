@@ -15,7 +15,10 @@ export class Progress {
   private controller = new AbortController();
   private failed?: StepId;
 
-  constructor(req?: Request, res?: Response) {
+  private listener?: (event: ProgressEvent) => void;
+
+  constructor(req?: Request, res?: Response, listener?: (event: ProgressEvent) => void) {
+    this.listener = listener;
     if (req?.get('accept') === PROGRESS_MIME && res) {
       this.response = res;
       res.set({
@@ -30,15 +33,24 @@ export class Progress {
   }
 
   get streaming() {
-    return !!this.response;
+    return !!this.response || !!this.listener;
   }
   get signal() {
     return this.controller.signal;
   }
 
   emit(event: ProgressEvent) {
+    this.listener?.(event);
     const res = this.response;
     if (res && !res.destroyed && !res.writableEnded) res.write(JSON.stringify(event) + '\n');
+  }
+
+  cancel() {
+    this.controller.abort();
+  }
+
+  get failedStep() {
+    return this.failed;
   }
 
   finish(event: Extract<ProgressEvent, { type: 'result' | 'pdf' }>) {

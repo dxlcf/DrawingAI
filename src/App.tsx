@@ -1,80 +1,138 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   FileScan,
-  FolderTree,
-  Database,
+  Files,
+  Search,
   Settings,
   Compass,
+  FolderKanban,
+  FolderPlus,
   Menu,
   X,
 } from 'lucide-react';
 import type { ActiveModule, AppSettings, DrawingRecord } from './types/drawing';
 import {
   deleteDrawing,
-  ensureInitialDemoData,
   getAllDrawings,
-  loadServerDefaults,
   loadSettings,
-  restoreDemoData,
   saveDrawing,
   saveSettings,
 } from './lib/storage';
-import { WorkspaceView } from './components/WorkspaceView';
-import { BomExplorerView } from './components/BomExplorerView';
-import { KnowledgeRagView } from './components/KnowledgeRagView';
+import { DrawingManagementView } from './components/DrawingManagementView';
+import { DrawingParsingView } from './components/DrawingParsingView';
+import { DrawingSearchView } from './components/DrawingSearchView';
+import { hasResult, storageError } from './lib/drawingLibrary';
+import { useParsing } from './lib/useParsing';
 import { SettingsModal } from './components/SettingsModal';
+import { ProjectManager } from './components/ProjectManager';
+import { useProjects } from './lib/useProjects';
+import { DEFAULT_PROJECT } from './types/bom';
 
 export default function App() {
-  const [activeModule, setActiveModule] = useState<ActiveModule>('workspace');
-  const [workspaceKey, setWorkspaceKey] = useState(0);
+  const [activeModule, setActiveModule] = useState<ActiveModule>('management');
+  const [loading, setLoading] = useState(true);
+  const [initError, setInitError] = useState('');
   const [drawings, setDrawings] = useState<DrawingRecord[]>([]);
-  const [activeRecord, setActiveRecord] = useState<DrawingRecord | null>(null);
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [searchVisited, setSearchVisited] = useState(false);
+  const [resultViewKey, setResultViewKey] = useState(0);
+  const [managing, setManaging] = useState(false);
+  const [uploading, setUploading] = useState(false);
 
   useEffect(() => {
-    loadServerDefaults()
-      .then((defaults) => { if (defaults) setSettings(defaults); })
-      .catch(() => { /* Keep the initial settings when offline. */ });
-    ensureInitialDemoData()
+    getAllDrawings()
       .then((list) => setDrawings(list))
-      .catch((err) => {
-        console.error('Failed to initialize knowledge base:', err);
-      });
+      .catch((err) => setInitError(storageError(err)))
+      .finally(() => setLoading(false));
   }, []);
 
-  const handleSaveToKnowledgeBase = async (record: DrawingRecord) => {
-    await saveDrawing(record);
-    const updated = await getAllDrawings();
-    setDrawings(updated);
-  };
+  const onStored = useCallback((records: DrawingRecord[], removed: string[]) => {
+    setDrawings(previous => {
+      const map = new Map(previous.map(d => [d.id, d]));
+      for (const id of removed) map.delete(id);
+      for (const d of records) {
+        if ((map.get(d.id)?.version ?? 0) < (d.version ?? 1)) map.set(d.id, d);
+      }
+      return [...map.values()].sort((a,b) => b.updatedAt.localeCompare(a.updatedAt));
+    });
+    if (removed.length) setSearchVisited(false);
+  }, []);
+  const save = useCallback(async (record: DrawingRecord) => {
+    const saved = await saveDrawing(record);
+    onStored([saved], []);
+  }, [onStored]);
+  const ready = !loading && !initError;
+  const store = useProjects(drawings, ready);
+  const members = useMemo(() => drawings.filter(d => (d.projectId ?? DEFAULT_PROJECT) === store.id), [drawings, store.id]);
+  const results = useMemo(() => members.filter(hasResult), [members]);
+  const session = useParsing(members, settings, save, ready, onStored);
+
+  function switchProject(id: string) {
+    if (id === store.id) return true;
+    if (uploading || session.saving || !session.select()) return false;
+    store.select(id);
+    setSearchVisited(false);
+    setActiveModule('management');
+    setMobileNavOpen(false);
+    return true;
+  }
+
+  async function moveDrawings(to: string, records: DrawingRecord[]) {
+    if (session.record && records.some(d => d.id === session.record?.id) && !session.select()) return false;
+    await store.move(to, records);
+    onStored(records.map(d => ({ ...d, projectId: to, version: d.version! + 1 })), []);
+    setSearchVisited(false);
+    return true;
+  }
 
   const handleDeleteDrawing = async (id: string) => {
-    await deleteDrawing(id);
-    const updated = await getAllDrawings();
-    setDrawings(updated);
-    if (activeRecord?.id === id) {
-      setWorkspaceKey(key => key + 1);
-      setActiveRecord(null);
-    }
+    if (session.locked(id)) return;
+    const target = drawings.find(d => d.id === id);
+    if (!target) return;
+    await deleteDrawing(target);
+    setDrawings((previous) => previous.filter((d) => d.id !== id));
+    // Clear cached answers and citations that may reference the deleted drawing.
+    setSearchVisited(false);
+    if (session.record?.id === id) session.clear();
   };
 
-  const handleOpenDrawingInWorkspace = (record: DrawingRecord) => {
-    setWorkspaceKey(key => key + 1);
-    setActiveRecord(record);
-    setActiveModule('workspace');
+  function navigate(module: ActiveModule) {
+    if (module === 'search') setSearchVisited(true);
+    if (module === 'parsing' && !session.record && members.length) {
+      session.select(members.find((d) => !hasResult(d)) ?? members[0]);
+    }
+    setActiveModule(module);
     setMobileNavOpen(false);
-  };
+  }
+
+  async function openDrawing(record: DrawingRecord, start = false) {
+    const retry = start && record.lastAttempt && !hasResult(record);
+    const accepted = retry ? await session.retry(record, record.activePage)
+      : start ? await session.start(record) : session.select(record);
+    if (!accepted) return false;
+    if (!start && hasResult(record) && !session.locked(record.id)) {
+      session.closeProgress(record);
+      // An explicit result link should open the saved page, even after paging elsewhere.
+      setResultViewKey((key) => key + 1);
+    }
+    setActiveModule('parsing');
+    setMobileNavOpen(false);
+    return true;
+  }
+
+  async function openQueue(selection?: DrawingRecord[]) {
+    if (selection ? !await session.startBatch(selection) : !session.select()) return false;
+    setResultViewKey((key) => key + 1);
+    setActiveModule('parsing');
+    setMobileNavOpen(false);
+    return true;
+  }
 
   const handleSaveSettings = (next: AppSettings) => {
     setSettings(next);
     saveSettings(next);
-  };
-
-  const handleRestoreDemos = async () => {
-    const updated = await restoreDemoData();
-    setDrawings(updated);
   };
 
   const navItems: Array<{
@@ -84,26 +142,9 @@ export default function App() {
     icon: typeof FileScan;
     count?: number;
   }> = [
-    {
-      id: 'workspace',
-      label: '图纸解析工作台',
-      sublabel: 'Workspace',
-      icon: FileScan,
-    },
-    {
-      id: 'bom',
-      label: 'BOM 物料清单库',
-      sublabel: 'BOM Explorer',
-      icon: FolderTree,
-      count: drawings.reduce((sum, d) => sum + d.extraction.bom_items.length, 0),
-    },
-    {
-      id: 'knowledge',
-      label: '知识库与 RAG 检索',
-      sublabel: 'Knowledge & RAG',
-      icon: Database,
-      count: drawings.length,
-    },
+    { id: 'management', label: '图纸管理', sublabel: 'Drawings', icon: Files, count: members.length },
+    { id: 'parsing', label: '图纸解析', sublabel: session.active.size || session.waiting.size ? '解析 ' + session.active.size + ' · 等待 ' + session.waiting.size : 'Analysis', icon: FileScan },
+    { id: 'search', label: '图纸检索', sublabel: 'Search', icon: Search },
   ];
 
   const renderSidebarContent = () => (
@@ -113,8 +154,7 @@ export default function App() {
         <button
           type="button"
           onClick={() => {
-            setActiveModule('workspace');
-            setMobileNavOpen(false);
+            navigate('management');
           }}
           className="flex items-center gap-2.5 text-left cursor-pointer"
         >
@@ -122,7 +162,7 @@ export default function App() {
             <Compass className="w-4.5 h-4.5" />
           </div>
           <span className="text-base font-bold tracking-tight text-white whitespace-nowrap">
-            DrawingAI Pro
+            DrawingAI
           </span>
         </button>
 
@@ -136,7 +176,16 @@ export default function App() {
         </button>
       </div>
 
-      {/* Primary Modules */}
+      <div className="mx-3 mt-4 flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-1.5">
+        <FolderKanban className="size-4 shrink-0 text-blue-300" />
+        <select aria-label="当前项目" className="min-w-0 flex-1 truncate bg-slate-800 py-1 text-xs text-slate-100 outline-blue-400"
+          value={store.id} disabled={uploading || session.saving || store.legacy} onChange={e => switchProject(e.target.value)}>
+          {store.projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </select>
+        <button aria-label="项目管理" title="新建或管理项目" disabled={uploading || session.saving || store.legacy}
+          className="rounded p-1 text-slate-300 hover:bg-slate-700 hover:text-white"
+          onClick={() => setManaging(true)}><FolderPlus className="size-4" /></button>
+      </div>
       <nav className="flex-1 px-3 py-4 space-y-1">
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -146,8 +195,7 @@ export default function App() {
               key={item.id}
               type="button"
               onClick={() => {
-                setActiveModule(item.id);
-                setMobileNavOpen(false);
+                navigate(item.id);
               }}
               className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-md text-left transition-colors cursor-pointer ${
                 active
@@ -198,9 +246,7 @@ export default function App() {
           <div className="min-w-0">
             <div className="text-sm font-medium leading-tight">系统设置</div>
             <div className="text-[11px] text-slate-500 font-mono truncate mt-0.5">
-              {settings.llm.provider === 'openai_compatible'
-                ? settings.llm.modelName || 'OpenAI 兼容接口'
-                : '内置 Gemini 引擎'}
+              {settings.llm.modelName || '服务端默认模型'}
             </div>
           </div>
         </button>
@@ -242,7 +288,9 @@ export default function App() {
           >
             <Menu className="w-5 h-5" />
           </button>
-          <span className="text-sm font-bold tracking-tight">DrawingAI Pro</span>
+          <button className="flex min-w-0 items-center gap-2 text-sm font-medium" disabled={uploading || session.saving || store.legacy}
+            onClick={() => setManaging(true)}><FolderKanban className="size-4 shrink-0" />
+            <span className="truncate">{store.current?.name || 'DrawingAI'}</span></button>
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
@@ -254,45 +302,54 @@ export default function App() {
         </div>
 
         <main className="flex-1 min-h-0 flex flex-col">
-          {/* Preserve live progress across navigation. Explicitly opening another record resets the job. */}
-          <div hidden={activeModule !== 'workspace'} className="h-full min-h-0">
-            <WorkspaceView
-              key={workspaceKey}
-              drawings={drawings}
-              activeRecord={activeRecord}
-              onActiveRecordChange={setActiveRecord}
-              onSaveToKnowledgeBase={handleSaveToKnowledgeBase}
-              settings={settings}
-            />
-          </div>
-
-          {activeModule === 'bom' && (
-            <BomExplorerView
-              drawings={drawings}
-              onOpenDrawing={handleOpenDrawingInWorkspace}
-            />
+          {store.error && <div role="alert" className="bg-amber-50 px-4 py-2 text-xs text-amber-900">{store.error}{!store.legacy && ' 正在重试。'}</div>}
+          {(session.syncError || session.submitting > 0) && (
+            <div role="status" className="shrink-0 border-b border-blue-100 bg-blue-50 px-4 py-2 text-xs text-blue-800">
+              {session.submitting ? '正在向后端提交 ' + session.submitting + ' 份图纸，请在提交完成后关闭页面。' : session.syncError}
+            </div>
           )}
-
-          {activeModule === 'knowledge' && (
-            <KnowledgeRagView
-              drawings={drawings}
-              onOpenDrawing={handleOpenDrawingInWorkspace}
-              onDeleteDrawing={handleDeleteDrawing}
-              settings={settings}
-              onOpenSettings={() => setSettingsOpen(true)}
-            />
+          {loading || (ready && !store.current) ? (
+            <div className="m-auto text-sm text-slate-500">正在读取共享图纸库…</div>
+          ) : initError ? (
+            <div className="m-auto text-center text-sm" role="alert">
+              <p>读取共享图纸库失败，{initError}</p>
+              <button className="action-secondary mt-3" onClick={() => location.reload()}>重新加载</button>
+            </div>
+          ) : (
+            <>
+              <div hidden={activeModule !== 'management'} className="h-full min-h-0">
+                <DrawingManagementView
+                  key={store.id} store={store} settings={settings} onMove={moveDrawings}
+                  uploading={uploading} setUploading={setUploading}
+                  drawings={session.tasks} results={results}
+                  session={session} onQueue={openQueue}
+                  onSave={save} onDelete={handleDeleteDrawing} onOpen={openDrawing}
+                />
+              </div>
+              <div hidden={activeModule !== 'parsing'} className="h-full min-h-0">
+                <DrawingParsingView key={store.id + resultViewKey} drawings={session.tasks} session={session} onManage={() => navigate('management')} />
+              </div>
+              <div hidden={activeModule !== 'search'} className="h-full min-h-0">
+                {(searchVisited || activeModule === 'search') && (
+                  <DrawingSearchView key={store.id} graph={store.graph} drawings={results} onOpenDrawing={openDrawing}
+                    settings={settings} onOpenSettings={() => setSettingsOpen(true)} />
+                )}
+              </div>
+            </>
           )}
         </main>
       </div>
 
       {/* System Settings Modal */}
+      {managing && <ProjectManager store={store} onSelect={switchProject} onClose={() => setManaging(false)} />}
       <SettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         settings={settings}
         onSaveSettings={handleSaveSettings}
-        drawingCount={drawings.length}
-        onRestoreDemos={handleRestoreDemos}
+        concurrency={session.concurrency}
+        connected={session.connected}
+        onConcurrencyChange={session.configure}
       />
     </div>
   );

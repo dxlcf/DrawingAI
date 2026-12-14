@@ -1,5 +1,5 @@
 import { type Box2D, type DrawingExtractionResult } from '../src/types/drawing.ts';
-import { callOpenAiCompatibleChat, extractJsonObject, type Usage } from './model.ts';
+import { callOpenAiCompatibleChat, extractJsonObject, ModelError, type Usage } from './model.ts';
 import { normalizeExtraction, type ModelConfig } from './extraction.ts';
 import { portSchedule, type CadPage, type Mark, type PartsRow } from './dwg.ts';
 import { locate } from './layout.ts';
@@ -33,7 +33,7 @@ function facts(page: CadPage) {
     T: list(page.texts),
     D: list(page.dimensions),
   });
-  if (data.length > 60_000) throw new Error('图面过于复杂，超过 DWG 单页解析容量');
+  if (data.length > 60_000) throw new ModelError(413, '图面过于复杂，超过 DWG 单页解析容量');
   return data;
 }
 

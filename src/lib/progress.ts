@@ -45,6 +45,7 @@ export interface ParseTrace {
   fileName: string;
   page: number;
   startedAt: number;
+  autoRetries?: number;
   endedAt?: number;
   status: 'running' | 'done' | 'error' | 'stopped';
   error?: string;

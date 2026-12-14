@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { stepNames, type ParseStep, type ParseTrace } from '../lib/progress';
+import { AUTO_RETRY_DELAYS_MS } from '../lib/parseQueue';
 
 function duration(ms: number) {
   return ms < 1 ? '<1 ms' : ms < 1000 ? Math.round(ms) + ' ms' : (ms / 1000).toFixed(1) + ' s';
@@ -245,6 +246,11 @@ export function ParseProgress({
             已完成 {done} / {trace.steps.length} 步
           </span>
         </div>
+        {!!trace.autoRetries && (
+          <p className="mt-2 text-xs text-slate-600">
+            {live ? `自动重试 ${trace.autoRetries}/${AUTO_RETRY_DELAYS_MS.length}` : `已自动重试 ${trace.autoRetries} 次`}
+          </p>
+        )}
         <div
           role="progressbar"
           aria-label="已完成步骤"
@@ -337,6 +343,7 @@ export function ParseProgress({
 
 export function PreparingDrawing({ trace }: { trace: ParseTrace }) {
   const stage = trace.steps.find((s) => s.status === 'running');
+  const failed = trace.steps.find((s) => s.status === 'error');
   return (
     <div className="cad-viewport-grid flex flex-col items-center justify-center h-full min-w-0 border border-slate-200 rounded-lg px-6 text-center">
       <div className="flex flex-col items-center justify-center bg-white border border-slate-300 shadow-sm w-44 aspect-[210/297] relative p-6 max-w-full">
@@ -346,7 +353,7 @@ export function PreparingDrawing({ trace }: { trace: ParseTrace }) {
           strokeWidth={1.4}
         />
         <span className="text-sm font-medium text-slate-700">
-          {stage ? stepNames[stage.id] : trace.status === 'error' ? '预览生成失败' : '解析已停止'}
+          {stage ? stepNames[stage.id] : failed ? stepNames[failed.id] + '失败' : trace.status === 'error' ? '解析失败' : '解析已停止'}
         </span>
         <span className="mt-1.5 text-xs text-slate-500 max-w-full break-all line-clamp-3">
           {trace.fileName}

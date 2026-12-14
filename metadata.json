@@ -1,6 +1,6 @@
 {
-  "name": "DrawingAI Pro",
+  "name": "DrawingAI",
   "description": "工业工程图纸 AI 全要素解析、语义标注与 RAG 知识库平台，支持 DWG/DXF/PDF/图片统一 PDF 渲染、人机协同审核、多层 BOM 关联与智能问答。",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": []
 }

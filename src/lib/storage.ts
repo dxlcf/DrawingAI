@@ -1,12 +1,11 @@
 import type { AppSettings, DrawingRecord } from '../types/drawing';
-import { buildAllDemoRecords } from './demoDrawings';
+import { base64ToUint8Array } from './pdfPipeline';
 
 const DB_NAME = 'drawingai_pro_kb_v1';
 const STORE_NAME = 'drawings';
 const DB_VERSION = 1;
 
 const SETTINGS_KEY = 'drawingai_pro_settings_v1';
-const SEEDED_KEY = 'drawingai_pro_seeded_v3';
 
 /** Gracefully upgrade legacy records saved before layout_regions / other_tables / drawing_category were introduced */
 function normalizeStoredRecord(raw: DrawingRecord): DrawingRecord {
@@ -15,8 +14,8 @@ function normalizeStoredRecord(raw: DrawingRecord): DrawingRecord {
   const drawingCategory = Array.isArray(rawFlags.drawing_category)
     ? (rawFlags.drawing_category as string[])
     : Array.isArray(rawFlags.part_category)
-    ? (rawFlags.part_category as string[])
-    : [];
+      ? (rawFlags.part_category as string[])
+      : [];
 
   return {
     ...raw,
@@ -30,9 +29,7 @@ function normalizeStoredRecord(raw: DrawingRecord): DrawingRecord {
         : [],
       flags: {
         drawing_category: drawingCategory,
-        material_tags: Array.isArray(rawFlags.material_tags)
-          ? (rawFlags.material_tags as string[])
-          : [],
+        material_tags: Array.isArray(rawFlags.material_tags) ? (rawFlags.material_tags as string[]) : [],
         process_and_precision_flags: Array.isArray(rawFlags.process_and_precision_flags)
           ? (rawFlags.process_and_precision_flags as string[])
           : [],
@@ -52,18 +49,23 @@ function openDb(): Promise<IDBDatabase> {
       }
     };
     req.onsuccess = () => resolve(req.result);
+    req.onblocked = () => reject(new Error('旧数据库被占用'));
     req.onerror = () => reject(req.error || new Error('IndexedDB 打开失败'));
   });
 }
 
-export async function getAllDrawings(): Promise<DrawingRecord[]> {
+async function legacyDrawings(): Promise<DrawingRecord[]> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readonly');
     const store = tx.objectStore(STORE_NAME);
     const req = store.getAll();
+    db.close();
     req.onsuccess = () => {
-      const list = ((req.result as DrawingRecord[]) || []).map(normalizeStoredRecord);
+      const list = ((req.result as DrawingRecord[]) || [])
+        // Keep edited examples and uploads. Leave untouched legacy examples in IndexedDB.
+        .filter((d) => !d.isDemo || d.updatedAt !== d.createdAt || !!d.sourceFiles?.length)
+        .map(normalizeStoredRecord);
       list.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
       resolve(list);
     };
@@ -71,103 +73,142 @@ export async function getAllDrawings(): Promise<DrawingRecord[]> {
   });
 }
 
-export async function saveDrawing(record: DrawingRecord): Promise<void> {
-  const db = await openDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const store = tx.objectStore(STORE_NAME);
-    store.put(record);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+type Entry = { id: string; version: number; deleted: number };
+type StoredFile = { name: string; modified: number; mime: string; data: string };
+const versions = new Map<string, number>();
+
+async function request<T>(path = '', options: RequestInit = {}): Promise<T> {
+  const res = await fetch('/api/drawings' + path, {
+    ...options,
+    cache: 'no-store',
+    headers: { ...options.headers, 'X-Drawing-Library': 'shared' },
   });
+  if (!res.ok) {
+    const error = await res.json().catch(() => null);
+    throw new Error(error?.error || '无法访问共享图纸库 (HTTP ' + res.status + ')');
+  }
+  return res.status === 204 ? (undefined as T) : res.json();
 }
 
-export async function deleteDrawing(id: string): Promise<void> {
-  const db = await openDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const store = tx.objectStore(STORE_NAME);
-    store.delete(id);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+async function upload(drawing: DrawingRecord, legacy = false) {
+  const { sourceFiles = [], ...record } = drawing;
+  const body = new FormData();
+  body.append('record', JSON.stringify(record));
+  body.append(
+    'info',
+    JSON.stringify(sourceFiles.map((f) => ({ name: f.name, modified: f.lastModified }))),
+  );
+  for (const file of sourceFiles) body.append('files', file, file.name);
+  return request<{ version: number }>(legacy ? '?legacy=1' : '', { method: 'POST', body });
+}
+
+async function loadRecord(id: string) {
+  const { record, files } = await request<{ record: DrawingRecord; files: StoredFile[] }>(
+    '/' + encodeURIComponent(id),
+  );
+  if (files.length)
+    record.sourceFiles = files.map(
+      (f) =>
+        new File([base64ToUint8Array(f.data).slice()], f.name, {
+          type: f.mime,
+          lastModified: f.modified,
+        }),
+    );
+  return normalizeStoredRecord(record);
+}
+
+// Only read old browser data for migration. A blocked or unavailable IndexedDB must not prevent server access.
+async function migrate() {
+  let legacy: DrawingRecord[];
+  try {
+    if (!globalThis.indexedDB) return;
+    if (indexedDB.databases && !(await indexedDB.databases()).some((d) => d.name === DB_NAME)) return;
+    legacy = await legacyDrawings();
+  } catch (error) {
+    console.warn('跳过无法读取的旧浏览器图纸库', error);
+    return;
+  }
+  if (!legacy.length) return;
+  const known = new Set((await request<Entry[]>()).map((row) => row.id));
+  for (const record of legacy) if (!known.has(record.id)) await upload(record, true);
+}
+
+export async function libraryChanges(initial = false) {
+  const index = await request<Entry[]>();
+  const pending = index.filter(
+    (row) => !row.deleted && (initial || row.version !== (versions.get(row.id) ?? 0)),
+  );
+  const live = new Set(index.filter((row) => !row.deleted).map((row) => row.id));
+  const removed = [...versions.keys()].filter((id) => !live.has(id));
+  const records: DrawingRecord[] = [];
+  for (let i = 0; i < pending.length; i += 4) {
+    records.push(...(await Promise.all(pending.slice(i, i + 4).map((row) => loadRecord(row.id)))));
+  }
+  return {
+    records,
+    removed,
+    commit() {
+      for (const id of removed) versions.delete(id);
+      for (const record of records) versions.set(record.id, record.version!);
+    },
+  };
+}
+
+export async function getAllDrawings() {
+  await migrate();
+  const changes = await libraryChanges(true);
+  changes.commit();
+  return changes.records;
+}
+
+export async function saveDrawing(record: DrawingRecord) {
+  const saved = record.version
+    ? await request<{ version: number; updatedAt: string }>('/' + encodeURIComponent(record.id), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ version: record.version, extraction: record.extraction }),
+      })
+    : await upload(record);
+  versions.set(record.id, saved.version);
+  return { ...record, ...saved };
+}
+
+export async function deleteDrawing(record: DrawingRecord) {
+  await request('/' + encodeURIComponent(record.id), {
+    method: 'DELETE',
+    headers: { 'If-Match': String(record.version) },
   });
-}
-
-export async function ensureInitialDemoData(): Promise<DrawingRecord[]> {
-  const existing = await getAllDrawings();
-  const alreadySeededV2 = localStorage.getItem(SEEDED_KEY) === '1';
-  if (alreadySeededV2) {
-    return existing;
-  }
-
-  // Seed or refresh built-in demo records (preserving any user-created non-demo drawings)
-  const demos = await buildAllDemoRecords();
-  for (const rec of demos) {
-    await saveDrawing(rec);
-  }
-  localStorage.setItem(SEEDED_KEY, '1');
-  return getAllDrawings();
-}
-
-export async function restoreDemoData(): Promise<DrawingRecord[]> {
-  const demos = await buildAllDemoRecords();
-  for (const rec of demos) {
-    await saveDrawing(rec);
-  }
-  localStorage.setItem(SEEDED_KEY, '1');
-  return getAllDrawings();
+  versions.delete(record.id);
 }
 
 export const DEFAULT_LLM_CONFIG = {
-  provider: 'builtin_gemini' as const,
-  baseUrl: 'https://api.openai.com/v1',
+  provider: 'openai_compatible' as const,
+  baseUrl: '',
   apiKey: '',
-  modelName: 'gpt-4o',
+  modelName: '',
 };
-
-export async function loadServerDefaults(): Promise<AppSettings | undefined> {
-  if (localStorage.getItem(SETTINGS_KEY)) return;
-  const response = await fetch('/api/ai/defaults');
-  if (!response.ok) return;
-  const { provider } = await response.json();
-  if (provider === 'openai_compatible' && !localStorage.getItem(SETTINGS_KEY)) {
-    return {
-      dwgConvertApiUrl: '',
-      llm: { provider, baseUrl: '', apiKey: '', modelName: '' },
-    };
-  }
-}
 
 export function loadSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) {
       return {
-        dwgConvertApiUrl: '',
         llm: { ...DEFAULT_LLM_CONFIG },
       };
     }
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
-    const rawLlm = parsed.llm;
+    const rawLlm = parsed.llm?.provider === 'openai_compatible' ? parsed.llm : undefined;
     return {
-      dwgConvertApiUrl: typeof parsed.dwgConvertApiUrl === 'string' ? parsed.dwgConvertApiUrl : '',
       llm: {
-        provider:
-          rawLlm?.provider === 'openai_compatible' ? 'openai_compatible' : 'builtin_gemini',
-        baseUrl:
-          typeof rawLlm?.baseUrl === 'string'
-            ? rawLlm.baseUrl
-            : DEFAULT_LLM_CONFIG.baseUrl,
+        provider: 'openai_compatible',
+        baseUrl: typeof rawLlm?.baseUrl === 'string' ? rawLlm.baseUrl : DEFAULT_LLM_CONFIG.baseUrl,
         apiKey: typeof rawLlm?.apiKey === 'string' ? rawLlm.apiKey : '',
         modelName:
-          typeof rawLlm?.modelName === 'string'
-            ? rawLlm.modelName
-            : DEFAULT_LLM_CONFIG.modelName,
+          typeof rawLlm?.modelName === 'string' ? rawLlm.modelName : DEFAULT_LLM_CONFIG.modelName,
       },
     };
   } catch {
     return {
-      dwgConvertApiUrl: '',
       llm: { ...DEFAULT_LLM_CONFIG },
     };
   }

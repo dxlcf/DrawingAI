@@ -10,7 +10,7 @@
     "eval:run": "tsx eval/run.ts",
     "eval:score": "tsx eval/score.ts",
     "eval:review": "tsx eval/review.ts",
-    "test": "node --import tsx --test eval/regression.test.ts eval/progress.test.ts",
+    "test": "node --import tsx --test eval/regression.test.ts eval/progress.test.ts eval/drawingLibrary.test.ts eval/taskQueue.test.ts eval/bom.test.ts",
     "dev": "tsx server.ts",
     "start": "node server.ts",
     "build": "vite build",
@@ -19,8 +19,8 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
-    "@google/genai": "^3.9.0",
     "@mlightcad/libredwg-web": "0.9.11",
+    "@napi-rs/canvas": "1.2.1",
     "@tailwindcss/vite": "^4.3.3",
     "@types/multer": "^2.3.0",
     "@vitejs/plugin-react": "^6.1.1",
