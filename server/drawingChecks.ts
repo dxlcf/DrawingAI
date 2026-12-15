@@ -1,18 +1,20 @@
+import { normalizeTitleWeights } from './titleWeight.ts';
 import type { DrawingExtractionResult } from '../src/types/drawing.ts';
 import { canonical } from '../src/lib/searchValues.ts';
 import type { Mark } from './dwg.ts';
+import { category, drawingNumber } from './cadEvidence.ts';
 
 // Only for machine extractions. An explicit CAD number wins over a heuristic.
 export function checkDrawing(data: DrawingExtractionResult, title?: Record<string, string>, marks?: Mark[]) {
   const tb = data.title_block;
   const notes = new Set(data.review_notes);
   const number = canonical(tb.part_number);
-  if (!title?.图号栏?.trim() && number && number === canonical(tb.material)) {
+  if (!drawingNumber(title?.图号栏) && number && number === canonical(tb.material)) {
     notes.add('图号与材料相同，未见独立图号依据，已留空待核。');
     tb.part_number = '';
   }
-  if (/^(?:总图|设备总图|总装图|装配图|部件图?|零件图)$/.test(canonical(tb.material))) {
-    notes.add('材料栏仅有图纸类别“' + tb.material + '”，材料牌号待核。');
+  if (category(tb.material)) {
+    if (!category(title?.材料栏 ?? '')) notes.add('材料栏仅有图纸类别“' + tb.material + '”，材料牌号待核。');
     tb.material = '';
   }
   const seen = new Set<string>();
@@ -59,5 +61,6 @@ export function checkDrawing(data: DrawingExtractionResult, title?: Record<strin
     );
   }
   if (notes.size) data.review_notes = [...notes];
+  normalizeTitleWeights(data);
   return data;
 }

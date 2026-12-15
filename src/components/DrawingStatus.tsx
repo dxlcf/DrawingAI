@@ -8,6 +8,8 @@ const tones: Record<DrawingStatus, string> = {
   running: 'text-blue-700 bg-blue-50 motion-safe:animate-pulse',
   syncing: 'text-blue-700 bg-blue-50',
   parsed: 'text-teal-700 bg-teal-50',
+  passed: 'text-emerald-700 bg-emerald-50',
+  needs_review: 'text-amber-800 bg-amber-100',
   reviewed: 'text-emerald-700 bg-emerald-50',
   error: 'text-red-700 bg-red-50',
   stopped: 'text-slate-600 bg-slate-100',

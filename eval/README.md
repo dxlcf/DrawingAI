@@ -1,8 +1,28 @@
-# DrawingAI 的 30 张 DWG 评测集
+# DrawingAI 的 DWG 评测集
 
-[本次实验报告](REPORT.md) · [离线逐图复核](runs/final/review.html) · [样本清单](dwg30/manifest.json)
+[开发验证](../docs/testing.md) · [本次实验报告](REPORT.md) · [样本清单](dwg30/manifest.json)
 
-每个样本有一张原始 DWG 和一张同页 PNG。图像是样本自带的渲染页，长边 2400 像素。新版链路在本机读取 DWG 实体，同时让模型看 PNG。评测覆盖提取和结构化，不检验 DWG 转图片的质量。
+离线逐图复核页面由本地评测生成，示例路径为 `runs/final/review.html`。
+
+每个样本有一张原始 DWG 和一张同页 PNG，长边 2400 像素。默认的 `dwg30` 使用原数据集提供的页图。新版链路在本机读取 DWG 实体，同时让模型看 PNG。评测覆盖提取和结构化，不检验 DWG 转图片的质量。
+
+## 切换到新样本
+
+本机的 `eval/dwg30-next/` 从默认项目另选 30 份 DWG，用本地 CAD 引擎重新生成页图。两套数据的编号均为 P01–P30，分组均为 20 张 dev、10 张 test。按原件哈希和图纸内容排除了重复样本，同系列图纸仍有相似模板。新集不随仓库发布。
+
+在该目录打开 `review.html` 对照原图、标注与核对记录。`review.csv` 提供逐页索引，`sources.json` 记录来源。标签沿用原集的 JSON 结构和待人工复核状态。原图中的重复行号和缺项照录，不补猜。不要用首次测试结果反向改写参考值。
+
+以下命令只做本地校验。指定新集后，评测输出隔离到 `eval/runs/dwg30-next/<实验名>/`。原集的导入器会拒绝写入新集。需要联网实测时另行确认新图纸的外发授权。
+
+```powershell
+$env:DRAWINGAI_EVAL_DATASET = 'dwg30-next'
+node --import tsx --test eval/regression.test.ts
+Remove-Item Env:DRAWINGAI_EVAL_DATASET
+```
+
+## 复现前提
+
+仓库仅提供清单和工具。阅读[历史结果](REPORT.md)无需数据。重新评分需要本地预测与标注，重新推理还需要获准外发的样本和模型服务。
 
 ## 目录与复现
 
@@ -18,11 +38,14 @@
 
 ```powershell
 bun install --frozen-lockfile
-bun run eval:import 'E:\project\iim\agentic-engineering-drawing\storage\evaluations\parse-30-v1'
+$dataset = Read-Host '请输入评测数据集根目录的完整路径'
+bun run eval:import $dataset
 bun run test
 ```
 
 导入器只读取 `inputs.jsonl`、`answers.jsonl`、`SHA256SUMS` 和各编号下的 `original.dwg`、`page.png`、`regions.json`。导入时校验哈希、页码、标注版本与坐标系。源数据保留原样。重复导入会重建本地标签，如需人工修订请另外保存修订版。
+
+### 离线评分
 
 以下命令只读已保存的预测，离线计算分数和生成可双击打开的单文件 HTML。复核页包含页图和预测，请按图纸的保密要求保管。
 
@@ -32,6 +55,10 @@ bun run eval:score final test
 bun run eval:score final all
 bun run eval:review baseline final
 ```
+
+### 联网推理
+
+以下命令会向模型服务发送页图和提取的文字，可能产生费用。请先确认数据可外发。
 
 以下命令会调用 `.env` 指定的模型。依次传模式、样本范围、实验名、图纸并发数。模式为 `baseline` 或 `agent`，样本范围为 `dev`、`test`、`all` 或 `P01,P03` 等编号。调优版每张图并行发起内容和定位两个请求。
 
@@ -47,11 +74,31 @@ bun run eval:review baseline-new agent-new
 
 同名实验会跳过已成功的样本，仅补跑失败或缺失的样本。更新提示词、代码或供应商后使用新实验名，避免复用旧预测。缺失或失败会导致评分进程返回非零退出码，同时按空预测计入。原始响应中的思考内容及密钥不会写入评测结果。
 
+## 解析纠错循环的配对实验
+
+[17 张待复核图纸的原因与优化结果](AUDIT_COVERAGE.md) · [首轮优化](LOOP_OPTIMIZATION.md) · [首次引入纠错循环的对比](LOOP_REPORT.md)
+
+上面的 `eval:run agent` 只做初次联合解析。若要测量自动审核与纠错的额外成本，请先确认原图、局部裁图、候选字段和提取文字可发送给配置的模型。第一条命令会产生模型费用，第二条只读取本地文件。请使用新的实验名，避免混入不同代码版本的结果。
+
+```powershell
+node eval/run-loop.ts loop-new all 4
+node eval/report-loop.ts loop-new final all
+node eval/check-audit.ts loop-new all
+```
+
+脚本按同一张图记录初次提取、首次整页审核及纠错结束三个时点。前后共享同一次初审，便于隔离局部纠错带来的变化。`final` 是此前同模型、同输入的历史实验目录，可替换为其他满足这些条件的本地实验。打分时才读取标签。输出位于 `eval/runs/loop-new/`，包括逐图预测、`paired-all.json` 和 `paired-all.csv`。
+
+第三条命令离线模拟模型将错误结果判为通过，逐次修改一个字段或删除一项，检查本地规则是否在对应组拦截。已被本地规则拦下的原样本单列，不计入删改实验。结果保存在 `local-audit-all.json`。这只能检验所列错误类型，不能估算实际漏审率。
+
+只修改 DWG 清单审核的提示词或内容、且分流条件和其他路径保持不变时，可用 `node eval/recheck-audit.ts loop-new loop-recheck all 4` 复用初次提取，重新联网审核清单分支。此命令会产生费用。其余图纸沿用原审核结果。用 `node eval/report-loop.ts loop-recheck loop-new all` 复算后，`summary.replay` 单列复用来源范围与新增用量。若改动提取、分流或完整候选路径，请重新运行全流程。
+
+逐图完全匹配要求已标图签、完整 BOM 行、工程附表行、技术条款全文和独立说明全文均匹配。未标字段、视图尺寸和定位框不计入这一指标。自动通过率按全部样本计算。误修正的代理指标为实际写回修改的图纸中，至少一个评测组错误数增加或命中减少的比例。无实际修改时该比例未定义。候选修正可能被撤销，不作为已写回的修改。
+
 ## 在项目里使用
 
-服务端取 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 和 `OPENAI_MODEL_NAME`，最后一项为空时读取 `OPENAI_MODEL`。本次实验没有修改 `.env`。
+服务端取 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 和 `OPENAI_MODEL_NAME`，最后一项为空时读取 `OPENAI_MODEL`。
 
-1. 按[项目说明](../README.md)运行 `bun run cad:setup` 和 `bun run dev`。首次使用自动读取服务端已配置的 OpenAI 兼容模型。若已保存其他设置，可选择“使用服务端 .env”并保存。
+1. 按[项目说明](../README.md)运行 `bun run cad:setup` 和 `bun run dev`。首次使用自动读取服务端已配置的 OpenAI 兼容模型。若已保存其他设置，可选择“使用服务端默认配置”并保存。
 2. 直接上传 `eval/dwg30/inputs/P01.dwg` 默认走本地 LibreDWG、ezdxf 和 ReportLab 转换。单页且原文件不超过 15 MB 时可带入 DWG 实体，多页或更大文件保持图像解析。
 3. 要复用原评测的页图，同时选择 `P01.dwg` 与 `P01.png`。文件名主干须相同，合计不超过 24 MB。配对上传跳过转换。原有模型分数基于样本提供的 PNG，未计入新渲染器的影响。
 

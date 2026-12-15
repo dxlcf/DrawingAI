@@ -13,6 +13,7 @@ export const stepNames = {
   semantic: '工程语义解析',
   vision: '图纸全要素识别',
   merge: '汇总与校验',
+  audit: '自动审核',
 };
 export type StepId = keyof typeof stepNames;
 
@@ -91,7 +92,7 @@ export function resultSummary(data: DrawingExtractionResult): Pick<StepEvent, 'd
 }
 
 export function analysisSteps(withCad: boolean): StepId[] {
-  return withCad ? ['entities', 'layout', 'semantic', 'merge'] : ['vision', 'merge'];
+  return withCad ? ['entities', 'layout', 'semantic', 'merge', 'audit'] : ['vision', 'merge', 'audit'];
 }
 
 export function newTrace(fileName: string, page: number, ids: StepId[]): ParseTrace {

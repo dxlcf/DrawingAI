@@ -1,3 +1,4 @@
+import { DrawingSheetImage, DrawingViewSwitch } from './DrawingDisplay';
 import { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight, CheckCircle2, Download, Eye, FileScan, Files, FolderOpen, FolderTree, HardDrive,
@@ -57,6 +58,7 @@ export function DrawingManagementView({ drawings, results, session, onQueue, onS
   const folderInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [tab, setTab] = useState<'files' | 'bom'>('files');
+  const [grid, setGrid] = useState(false);
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('');
   const [preview, setPreview] = useState<DrawingRecord>();
@@ -167,6 +169,99 @@ export function DrawingManagementView({ drawings, results, session, onQueue, onS
     finally { setMoving(false); }
   }
 
+  const selectAll = (
+    <input type="checkbox" className="size-4 align-middle accent-blue-600" aria-label="全选当前筛选结果"
+      checked={allChecked} disabled={!selectable.length}
+      ref={(input) => { if (input) input.indeterminate = selected.length > 0 && !allChecked; }}
+      onChange={(e) => toggleSelection(selectable, e.target.checked)} />
+  );
+  const items = tab === 'files' && filtered.map((d) => {
+    const tb = d.extraction.title_block;
+    const busy = session.locked(d.id);
+    const checked = selection.has(d.id) && !busy;
+    const path = d.relativePath || d.fileName;
+    const result = hasResult(d);
+    const pair = d.sourceFiles?.[1];
+    const size = d.sourceFiles?.reduce((sum, f) => sum + f.size, 0);
+    const checkbox = (
+      <input type="checkbox" className="size-4 align-middle accent-blue-600" aria-label={'选择 ' + path}
+        disabled={busy} checked={checked} onChange={(e) => toggleSelection([d], e.target.checked)} />
+    );
+    const actions = (
+      <div className="flex flex-wrap items-center justify-end gap-0.5">
+        <button className="mr-1 inline-flex items-center gap-1 rounded px-1.5 py-1.5 font-medium whitespace-nowrap text-blue-700 hover:bg-blue-100 disabled:opacity-45"
+          disabled={session.saving || uploading} onClick={async () => {
+            if (await onOpen(d, !result && !busy)) toggleSelection([d], false);
+          }}>
+          {busy ? '查看进度' : result ? '查看结果' : d.lastAttempt ? '重试解析' : '开始解析'}
+          <ArrowRight className="size-3.5" />
+        </button>
+        <button className="icon-action hidden sm:inline-flex" onClick={() => { session.dismiss(); setPreview(d); }} title="预览图纸" aria-label="预览图纸"><Eye className="size-4" /></button>
+        <button className="icon-action" onClick={() => downloadSource(d)} title={d.sourceFiles ? '下载原文件' : '下载图纸'} aria-label="下载图纸"><Download className="size-4" /></button>
+        {pair && <button className="icon-action" title="下载配对页图" onClick={() => downloadFile(pair, pair.name)}>PNG</button>}
+        <button className="icon-action hover:!bg-red-50 hover:!text-red-600" disabled={busy || uploading}
+          title="删除图纸" aria-label="删除图纸" onClick={() => void remove(d)}><Trash2 className="size-4" /></button>
+      </div>
+    );
+    if (grid) return (
+      <article key={d.id} className={`overflow-hidden rounded-xl border bg-white text-xs shadow-xs transition ${checked ? 'border-blue-500 ring-1 ring-blue-500' : 'border-slate-200 hover:border-blue-300'}`}>
+        <div className="relative">
+          <button className="drawing-sheet group flex h-52 w-full items-center justify-center overflow-hidden border-b border-slate-200 p-2"
+            onClick={() => { session.dismiss(); setPreview(d); }} aria-label={'预览 ' + path}>
+            <DrawingSheetImage record={d} title={tb.part_name || d.fileName} />
+          </button>
+          <label className="absolute top-2 left-2 cursor-pointer rounded bg-white p-1.5 shadow-xs">{checkbox}</label>
+        </div>
+        <div className="space-y-1.5 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="truncate text-sm font-semibold" title={tb.part_name || d.fileName}>{tb.part_name || d.fileName}</h3>
+            <StatusBadge record={d} status={session.status(d)} />
+          </div>
+          <p className="truncate text-slate-500" title={path}>{path}</p>
+          <div className="flex gap-2 font-mono text-slate-500">
+            <span className="shrink-0">{formatName(d)}</span>
+            <span className="truncate" title={tb.part_number}>{tb.part_number}</span>
+            <span className="ml-auto shrink-0">{size ? formatBytes(size) : ''}</span>
+          </div>
+        </div>
+        <div className="border-t border-slate-100 px-2 py-1.5">{actions}</div>
+      </article>
+    );
+    return (
+      <tr key={d.id} aria-selected={checked} className="group transition-colors hover:bg-blue-50/40 aria-selected:bg-blue-50 [&>td]:px-3 [&>td]:py-3.5">
+        <td>
+          {checkbox}
+        </td>
+        <td>
+          <button className="flex w-full items-center gap-3 text-left" onClick={() => { session.dismiss(); setPreview(d); }} title={'预览 ' + path}>
+            <span className="hidden h-12 w-17 shrink-0 items-center justify-center overflow-hidden rounded border border-slate-200 bg-slate-50 text-slate-400 sm:flex">
+              {d.thumbnailDataUrl
+                ? <img className="h-full w-full object-contain" alt="" src={d.thumbnailDataUrl} />
+                : <FileScan className="size-6" strokeWidth={1.4} />}
+            </span>
+            <span className="min-w-0 space-y-1">
+              <span className="flex items-center gap-2">
+                <span className="truncate text-sm font-medium text-slate-900 group-hover:text-blue-700">{tb.part_name || d.fileName}</span>
+                {d.isDemo && <span className="hidden shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500 sm:block">示例</span>}
+              </span>
+              <span className="block truncate text-[11px] text-slate-500">
+                {d.relativePath || (tb.part_name ? d.fileName : formatName(d))}{size ? ' · ' + formatBytes(size) : ''}
+              </span>
+              <span className="block sm:hidden"><StatusBadge record={d} status={session.status(d)} /></span>
+            </span>
+          </button>
+        </td>
+        <td className="hidden truncate font-mono text-slate-600 xl:table-cell" title={tb.part_number}>{tb.part_number || '—'}</td>
+        <td className="hidden font-mono text-slate-600 lg:table-cell">{formatName(d)}</td>
+        <td className="hidden sm:table-cell"><StatusBadge record={d} status={session.status(d)} /></td>
+        <td className="hidden text-slate-500 tabular-nums 2xl:table-cell">{dateFormat.format(new Date(d.updatedAt))}</td>
+        <td className="sm:!pr-5">
+          {actions}
+        </td>
+      </tr>
+    );
+  });
+
   return (
     <div className="relative flex h-full min-h-0 flex-col"
       onDragOver={(event) => {
@@ -269,6 +364,7 @@ export function DrawingManagementView({ drawings, results, session, onQueue, onS
                 }}>
                 <FileScan className="size-4" />批量解析{selected.length ? ' (' + selected.length + ')' : ''}
               </button>
+              <DrawingViewSwitch label="图纸视图" grid={grid} setGrid={setGrid} />
             </div>
           </div>
 
@@ -287,83 +383,36 @@ export function DrawingManagementView({ drawings, results, session, onQueue, onS
             </div>
           )}
 
-          <div className="min-h-44 overflow-auto rounded-lg border border-slate-200 bg-white">
-            <table className="w-full table-fixed text-left text-xs">
-              <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-100 text-slate-600">
-                <tr className="[&>th]:px-3 [&>th]:py-3 [&>th]:font-medium">
-                  <th className="w-9 sm:w-11">
-                    <input type="checkbox" className="size-4 align-middle accent-blue-600" aria-label="全选当前筛选结果"
-                      checked={allChecked} disabled={!selectable.length}
-                      ref={(input) => { if (input) input.indeterminate = selected.length > 0 && !allChecked; }}
-                      onChange={(e) => toggleSelection(selectable, e.target.checked)} />
-                  </th>
-                  <th>图纸名称 / 文件</th>
-                  <th className="hidden w-[16%] xl:table-cell">图号</th>
-                  <th className="hidden w-28 lg:table-cell">格式</th>
-                  <th className="hidden w-24 sm:table-cell">解析状态</th>
-                  <th className="hidden w-38 2xl:table-cell">更新时间</th>
-                  <th className="w-27 text-right sm:w-64 sm:!pr-5">操作</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filtered.map((d) => {
-                  const tb = d.extraction.title_block;
-                  const busy = session.locked(d.id);
-                  const checked = selection.has(d.id) && !busy;
-                  const path = d.relativePath || d.fileName;
-                  const result = hasResult(d);
-                  const pair = d.sourceFiles?.[1];
-                  const size = d.sourceFiles?.reduce((sum, f) => sum + f.size, 0);
-                  return (
-                    <tr key={d.id} aria-selected={checked} className="group transition-colors hover:bg-blue-50/40 aria-selected:bg-blue-50 [&>td]:px-3 [&>td]:py-3.5">
-                      <td>
-                        <input type="checkbox" className="size-4 align-middle accent-blue-600" aria-label={'选择 ' + path}
-                          disabled={busy} checked={checked} onChange={(e) => toggleSelection([d], e.target.checked)} />
-                      </td>
-                      <td>
-                        <button className="flex w-full items-center gap-3 text-left" onClick={() => { session.dismiss(); setPreview(d); }} title={'预览 ' + path}>
-                          <span className="hidden h-12 w-17 shrink-0 items-center justify-center overflow-hidden rounded border border-slate-200 bg-slate-50 text-slate-400 sm:flex">
-                            {d.thumbnailDataUrl
-                              ? <img className="h-full w-full object-contain" alt="" src={d.thumbnailDataUrl} />
-                              : <FileScan className="size-6" strokeWidth={1.4} />}
-                          </span>
-                          <span className="min-w-0 space-y-1">
-                            <span className="flex items-center gap-2">
-                              <span className="truncate text-sm font-medium text-slate-900 group-hover:text-blue-700">{tb.part_name || d.fileName}</span>
-                              {d.isDemo && <span className="hidden shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500 sm:block">示例</span>}
-                            </span>
-                            <span className="block truncate text-[11px] text-slate-500">
-                              {d.relativePath || (tb.part_name ? d.fileName : formatName(d))}{size ? ' · ' + formatBytes(size) : ''}
-                            </span>
-                            <span className="block sm:hidden"><StatusBadge record={d} status={session.status(d)} /></span>
-                          </span>
-                        </button>
-                      </td>
-                      <td className="hidden truncate font-mono text-slate-600 xl:table-cell" title={tb.part_number}>{tb.part_number || '—'}</td>
-                      <td className="hidden font-mono text-slate-600 lg:table-cell">{formatName(d)}</td>
-                      <td className="hidden sm:table-cell"><StatusBadge record={d} status={session.status(d)} /></td>
-                      <td className="hidden text-slate-500 tabular-nums 2xl:table-cell">{dateFormat.format(new Date(d.updatedAt))}</td>
-                      <td className="sm:!pr-5">
-                        <div className="flex flex-wrap items-center justify-end gap-0.5">
-                          <button className="mr-1 inline-flex items-center gap-1 rounded px-1.5 py-1.5 font-medium whitespace-nowrap text-blue-700 hover:bg-blue-100 disabled:opacity-45"
-                            disabled={session.saving || uploading} onClick={async () => {
-                              if (await onOpen(d, !result && !busy)) toggleSelection([d], false);
-                            }}>
-                            {busy ? '查看进度' : result ? '查看结果' : d.lastAttempt ? '重试解析' : '开始解析'}
-                            <ArrowRight className="size-3.5" />
-                          </button>
-                          <button className="icon-action hidden sm:inline-flex" onClick={() => { session.dismiss(); setPreview(d); }} title="预览图纸" aria-label="预览图纸"><Eye className="size-4" /></button>
-                          <button className="icon-action" onClick={() => downloadSource(d)} title={d.sourceFiles ? '下载原文件' : '下载图纸'} aria-label="下载图纸"><Download className="size-4" /></button>
-                          {pair && <button className="icon-action" title="下载配对页图" onClick={() => downloadFile(pair, pair.name)}>PNG</button>}
-                          <button className="icon-action hover:!bg-red-50 hover:!text-red-600" disabled={busy || uploading}
-                            title="删除图纸" aria-label="删除图纸" onClick={() => void remove(d)}><Trash2 className="size-4" /></button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+          <div className="min-h-44 overflow-auto">
+            {grid ? (
+              <>
+                <label className="flex w-fit items-center gap-2 px-1 pb-3 text-xs text-slate-600">
+                  {selectAll}全选当前结果（{filtered.length}）
+                </label>
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,244px),1fr))] gap-3.5 p-px">
+                  {items}
+                </div>
+              </>
+            ) : (
+              <table className="w-full table-fixed overflow-clip rounded-lg border border-slate-200 bg-white text-left text-xs">
+                <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-100 text-slate-600">
+                  <tr className="[&>th]:px-3 [&>th]:py-3 [&>th]:font-medium">
+                    <th className="w-9 sm:w-11">
+                      {selectAll}
+                    </th>
+                    <th>图纸名称 / 文件</th>
+                    <th className="hidden w-[16%] xl:table-cell">图号</th>
+                    <th className="hidden w-28 lg:table-cell">格式</th>
+                    <th className="hidden w-24 sm:table-cell">解析状态</th>
+                    <th className="hidden w-38 2xl:table-cell">更新时间</th>
+                    <th className="w-27 text-right sm:w-64 sm:!pr-5">操作</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {items}
+                </tbody>
+              </table>
+            )}
             {!filtered.length && (
               <div className="flex flex-col items-center gap-3 px-4 py-12 text-sm text-slate-500">
                 <Files className="size-8 text-slate-400" />

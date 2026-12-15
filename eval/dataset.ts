@@ -2,8 +2,11 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-export const root = fileURLToPath(new URL('./dwg30/', import.meta.url));
-export const runs = fileURLToPath(new URL('./runs/', import.meta.url));
+export const dataset = process.env.DRAWINGAI_EVAL_DATASET || 'dwg30';
+if (dataset !== 'dwg30' && dataset !== 'dwg30-next') throw Error('未知的评测集，请使用 dwg30 或 dwg30-next');
+export const root = fileURLToPath(new URL('./' + dataset + '/', import.meta.url));
+// Both sets use P01–P30. Never resume an experiment from the other set.
+export const runs = fileURLToPath(new URL(dataset === 'dwg30' ? './runs/' : './runs/dwg30-next/', import.meta.url));
 export interface Sample {
   id: string;
   split: 'dev' | 'test';

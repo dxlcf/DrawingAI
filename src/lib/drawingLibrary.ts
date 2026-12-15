@@ -8,6 +8,8 @@ export const statusLabels = {
   running: '解析中',
   syncing: '同步中',
   parsed: '已解析',
+  passed: '自动通过',
+  needs_review: '待复核',
   reviewed: '已校对',
   error: '解析失败',
   stopped: '已停止',
@@ -24,6 +26,7 @@ export function drawingStatus(record: DrawingRecord, runningId?: string, waiting
   if (queued) return queued.retry ? 'retrying' : 'queued';
   const last = record.lastAttempt?.status;
   if (last === 'stopped' || last === 'error') return last;
+  if (record.resultStatus === 'parsed' && record.extraction.audit) return record.extraction.audit.status;
   return record.resultStatus ?? 'parsed';
 }
 

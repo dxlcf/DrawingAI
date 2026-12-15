@@ -2,6 +2,8 @@ import { callOpenAiCompatibleChat, extractJsonObject, type Usage } from './model
 import type { DrawingExtractionResult } from '../src/types/drawing.ts';
 import { resultSummary } from '../src/lib/progress.ts';
 import { Progress } from './progress.ts';
+import { bomQuantity, engineeringText, numericField } from '../src/lib/engineeringNumbers.ts';
+import { dimensionText } from './dimensionText.ts';
 import { checkDrawing } from './drawingChecks.ts';
 import { imageGeometry } from './prepare.ts';
 import { alignDrawing } from '../src/lib/alignDrawing.ts';
@@ -173,9 +175,12 @@ export function normalizeExtraction(parsed: Record<string, unknown>): DrawingExt
           version: String(item?.version ?? ''),
           name: String(item?.name ?? ''),
           material: String(item?.material ?? ''),
-          quantity: Number.isFinite(Number(item?.quantity)) ? Number(item?.quantity) : 1,
-          unit_weight: String(item?.unit_weight ?? ''),
-          notes: String(item?.notes ?? ''),
+          quantity: bomQuantity(item?.quantity),
+          unit_weight: numericField(String(item?.unit_weight ?? '')),
+          notes: engineeringText([
+            String(item?.notes ?? ''),
+            item?.total_weight != null && item.total_weight !== '' ? '总重：' + item.total_weight : '',
+          ].filter(Boolean).join(' ')),
         }))
       : [],
     other_tables: Array.isArray(parsed?.other_tables)
@@ -212,9 +217,9 @@ export function normalizeExtraction(parsed: Record<string, unknown>): DrawingExt
           const category = normalizeCategory(String(item?.category ?? '尺寸'));
           const isPureTextCat = category === '视图标识' || category === '引线注释' || category === '基准';
           const numRaw = item?.numeric_value;
-          const value = String(item?.value ?? '');
+          const value = dimensionText(String(item?.value ?? ''), category);
           const simple = !isPureTextCat && /^(?:(?:\d+[×X*-])?Φ|RA?)?[-+]?\d+(?:\.\d+)?(?:MM|°|ΜM)?$/.test(measurementText(value));
-          const num = typeof numRaw === 'string' ? Number(numRaw.replace(',', '.')) : numRaw;
+          const num = typeof numRaw === 'string' ? Number(numRaw.replace(/[,，]/, '.')) : numRaw;
           const numericVal = simple ? dimensionNumber(value)
             : typeof num === 'number' && Number.isFinite(num) && numRaw !== '' && (!isPureTextCat || num !== 0) ? num : null;
           return {
@@ -248,7 +253,7 @@ export const baseSystemInstruction = `你是资深跨专业工业工程图纸（
 
 核心规范（必须严格区分“宏观版面解析”与“微观视图区标注”两层区域）：
 0. 【版面解析 layout_regions（宏观版面功能区分割）】：
-   - 每个独立投影、剖面、局部放大或展开图一个框，贴合完整轮廓并包含该视图的尺寸线、引线、标注和图名。检查细长侧视图的最远端。图框、整页、空白不标；图签、明细和附表分开标。禁止把图签内部徽标、栏名、图框分区序号当成独立说明或尺寸。
+   - 每个独立投影、剖面、局部放大或展开图一个框，贴合完整轮廓并包含该视图的尺寸线、引线、标注和图名。检查细长侧视图的最远端。图框、整页、空白不标；图签、明细和附表分开标。图签旁独占一列的企业徽标单列为独立说明区，标签写“企业徽标”，标题栏只框字段区。投影法符号留在所属字段内。不要把徽标、栏名、图框分区序号当作尺寸或重复提取为文字说明。
    - 将整张图纸划分为清晰的大区块边界框（box_2d），覆盖：各个独立视图区域（region_type: "视图区"，如 主视图、A-A剖视图、局部放大I、管口方位图、焊接接头详图）、标题栏（"标题栏"）、明细栏（"明细栏"）、每一张额外工程表格（"工程附表"，如 设计数据表、管口表、技术特性表）、技术要求文本块（"技术要求区"）以及图面独立附注区（"独立说明区"）。
 1. 【视图区语义标注 semantic_dimensions（微观标注层，最高优先级）】：
    - 严禁输出“尺寸”、“外径”、“长度”、“粗糙度”、“文字”等泛泛且缺乏工程定位的键名！
@@ -257,13 +262,13 @@ export const baseSystemInstruction = `你是资深跨专业工业工程图纸（
    - 正例："主轴左端轴承配合段外径" -> "Φ45k6"（公差）；"轴颈配合段表面粗糙度" -> "Ra0.8"（粗糙度）；"输出轴键槽断面剖视标识" -> "A-A 剖视"（视图标识）；"法兰与接管焊接接头详图标题" -> "法兰、接管焊接接头详图"（视图标识）；"轴肩退刀越程槽引线说明" -> "R1.5 越程槽"（引线注释）。
    - numeric_value 必须提取出可用于数值范围过滤的核心主数值（例如 Φ45k6 提取 45，Ra0.8 提取 0.8，120±0.1 提取 120，◎ Φ0.015 A 提取 0.015；纯文字视图标识/基准可填 0）。
    - 标注框只包住对应的文字、前缀符号和上下公差，勿框尺寸线、箭头或零件。对竖排、斜排和倒置标注，取实际文字四角的外接框。以整页左上为原点，按 [上,左,下,右] 分别除以页高、页宽、页高、页宽，再乘1000，勿交换横纵坐标。
-   - 逐视图核对每个数值及其位置。相同数值在不同位置应分别提取，保留小数逗号、正负号、直径、半径、角度及配合代号。数值字段用小数点；禁止把件数当作直径。几何轮廓、推测的尺寸或角度含义不可充当图面文字，无法确认对象时用中性名称并降低置信度。
+   - 逐视图核对每个数值及其位置。相同数值在不同位置应分别提取，尺寸中的小数逗号表示小数点，value 和 numeric_value 均用小数点，value 保留原有小数位（如 158,50 写为 158.50）。保留正负号、直径、半径、角度及配合代号。禁止把件数当作直径。几何轮廓、推测的尺寸或角度含义不可充当图面文字，无法确认对象时用中性名称并降低置信度。
    - confidence 客观评估识别清晰度（清晰 0.90-0.99，轻微模糊或遮挡 0.55-0.74）。
 2. 【标题栏 title_block】：准确读取图号、名称、材料、版本、比例、设计者、图幅；未标注字段填空字符串 ""。
-3. 【明细栏 bom_items】：逐行提取明细栏 / 物料清单；无明细栏则返回 []。
+3. 【明细栏 bom_items】：逐行提取明细栏 / 物料清单；无明细栏则返回 []。单重填 unit_weight，原表有总重则在 notes 中注明“总重：数值及单位”，不得推算。所有工程数值（包括重量、数量、附表和技术说明）的小数逗号统一写成小数点，保留小数位。代号、列表和非小数分隔符照录。
 4. 【其他工程表格 other_tables】：工业图纸往往除标题栏和 BOM 外还包含重要附表（例如：设计数据表、管口表、技术特性表、焊接参数表、齿轮/花键参数表、电气端子接线表、修订变更表等）。请务必完整识别并按 table_name、table_type、headers、rows 与 box_2d 结构化提取每一张附表！若无其他表格则返回 []。
 5. 【技术要求 technical_requirements】：逐条提取技术要求区编号条款全文。
-6. 【独立说明 standalone_texts】：仅提取与具体视图无关的图面全局文字（如图框外围说明、第一角画法/制图标准声明、通用附注等）；与视图关联的标题和引线文字必须放入 semantic_dimensions。
+6. 【独立说明 standalone_texts】：仅提取与具体视图无关的图面全局文字（如图框外围说明、第一角画法/制图标准声明、通用附注等）；投影法声明使用“标准声明”，照录原文，框住字段值，不加括号解释，不跨入徽标列。与视图关联的标题和引线文字必须放入 semantic_dimensions。
 7. 【AI标签 flags】：
    - drawing_category：准确标注图纸类型与专业分类（不限于机械零件，可为：零件图、装配图、设备总图、化工压力容器图、电气原理图、接线图、P&ID工艺流程图、钣金图、轴类零件等）。
    - material_tags：材料、介质或核心电气/工艺规格标签。

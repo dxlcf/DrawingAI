@@ -1,3 +1,4 @@
+import { normalizeEngineeringNumbers } from './engineeringNumbers.ts';
 import type { AppSettings, DrawingRecord } from '../types/drawing';
 import { base64ToUint8Array } from './pdfPipeline';
 
@@ -162,6 +163,8 @@ export async function getAllDrawings() {
 }
 
 export async function saveDrawing(record: DrawingRecord) {
+  record = { ...record, extraction: structuredClone(record.extraction) };
+  normalizeEngineeringNumbers(record.extraction);
   const saved = record.version
     ? await request<{ version: number; updatedAt: string }>('/' + encodeURIComponent(record.id), {
         method: 'PATCH',

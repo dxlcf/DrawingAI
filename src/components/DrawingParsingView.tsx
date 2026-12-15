@@ -20,6 +20,8 @@ import { DrawingCanvas } from './DrawingCanvas';
 import { ParseTaskList, QueueProgress } from './ParseTaskList';
 import { ExtractionEditor, TITLE_FIELDS, type InspectorSectionId } from './ExtractionEditor';
 
+const auditLabels = { title: '标题栏', bom: '明细栏', tables: '附表', tech: '技术要求', standalone: '独立说明', audit: '核验异常' };
+
 interface Props extends ChatSettings {
   evidence?: Evidence;
   drawings: DrawingRecord[];
@@ -185,6 +187,7 @@ export function DrawingParsingView({ drawings, session, onManage, settings, onOp
   const page = useDrawingPage(activeRecord);
   const lastTrace = page.otherPage ? undefined : activeRecord?.parseTrace;
   const canEdit = !!activeRecord && hasResult(activeRecord) && !page.otherPage && !isAnalyzing && !queued;
+  const audit = canEdit && activeRecord.resultStatus === 'parsed' ? activeRecord.extraction.audit : undefined;
   const showChat = !canEdit || !!progress || pane !== 'editor';
   const blocked = session.busy || session.saving || page.loading;
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -507,6 +510,22 @@ export function DrawingParsingView({ drawings, session, onManage, settings, onOp
                   <MessageSquare className="size-3.5" />AI 问答
                 </button>
               </div>}
+              {audit?.status === 'needs_review' && (
+                <div className="mb-2 max-h-36 shrink-0 overflow-auto rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+                  <strong>待人工复核 · {audit.issues.length} 条提示</strong>
+                  {audit.issues.map(({section, message}, i) => (
+                    <button key={i} className="mt-1 block w-full break-words text-left leading-5 hover:underline"
+                      onClick={() => {
+                        openResult();
+                        if (section !== 'audit') requestScrollTo(section);
+                      }}>
+                      <span className="font-medium text-amber-800">{auditLabels[section]} · </span>{message}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {audit?.status === 'passed' && !session.dirty &&
+                <p className="mb-2 rounded-md bg-emerald-50 px-3 py-2 text-xs text-emerald-800">自动通过 · 标题栏、表格和文字已核验</p>}
               <div hidden={!showChat} className="min-h-0 flex-1">
                 <ParsingChat session={session} record={page.displayed ?? activeRecord} otherPage={page.otherPage}
                   settings={settings} onOpenSettings={onOpenSettings}

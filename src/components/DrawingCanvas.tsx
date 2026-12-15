@@ -151,14 +151,14 @@ export const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
   const [isDragging, setIsDragging] = useState(false);
   const [dragOrigin, setDragOrigin] = useState({ x: 0, y: 0 });
 
-  // Layout layer reveals on hover over "版面解析" or when pinned on by click
-  const [showLayoutLayer, setShowLayoutLayer] = useState(false);
+  const [showLayoutLayer, setShowLayoutLayer] = useState(true);
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const [showAnnotationLayer, setShowAnnotationLayer] = useState(true);
   const previewing = !!parsing && layoutRegions.length > 0;
   useEffect(() => {
-    setShowLayoutLayer(previewing);
-  }, [previewing]);
+    setShowLayoutLayer(true);
+    setShowAnnotationLayer(true);
+  }, [imageDataUrl, parsing]);
 
   useEffect(() => {
     setScale(1);

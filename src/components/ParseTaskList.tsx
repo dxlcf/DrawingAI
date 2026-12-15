@@ -22,6 +22,8 @@ export function QueueProgress({ session }: { session: ParsingSession }) {
   const failed = batch.filter((d) => session.status(d) === 'error').length;
   const stopped = batch.filter((d) => session.status(d) === 'stopped').length;
   const success = done - failed - stopped;
+  const passed = batch.filter(d => session.status(d) === 'passed').length;
+  const flagged = batch.filter(d => session.status(d) === 'needs_review').length;
   const elapsed = batchElapsed(batch, active, waiting, session.serverNow ?? Date.now());
   const current = batch.find((d) => d.id === runningId);
   return (
@@ -44,6 +46,8 @@ export function QueueProgress({ session }: { session: ParsingSession }) {
       )}
       <div className="flex flex-wrap gap-x-3 gap-y-1">
         <span className="text-emerald-700">成功 {success}</span>
+        {passed > 0 && <span className="text-emerald-700">自动通过 {passed}</span>}
+        {flagged > 0 && <span className="font-medium text-amber-800">待复核 {flagged}</span>}
         <span className={failed ? 'text-red-700' : ''}>失败 {failed}</span>
         {stopped > 0 && <span>已停止 {stopped}</span>}
         <span className="text-blue-700">解析中 {active.size} · 并发上限 {session.concurrency}</span>
@@ -67,7 +71,7 @@ export function QueueProgress({ session }: { session: ParsingSession }) {
 
 export function ParseTaskList({ drawings, session, onCollapse }: Props) {
   const [query, setQuery] = useState('');
-  const [scope, setScope] = useState<'all' | 'batch' | 'failed'>('all');
+  const [scope, setScope] = useState<'all' | 'batch' | 'failed' | 'review'>('all');
   const { batch, active, waiting } = session;
   const selectedId = session.record?.id;
   const selectedJob = selectedId && (active.get(selectedId) ?? waiting.get(selectedId))?.id;
@@ -75,7 +79,8 @@ export function ParseTaskList({ drawings, session, onCollapse }: Props) {
   const inBatch = new Set(batch.map((d) => d.id));
   const all = [...batch, ...drawings.filter((d) => !inBatch.has(d.id))];
   const failed = all.filter((d) => session.status(d) === 'error');
-  const list = scope === 'batch' ? batch : scope === 'failed' ? failed : all;
+  const review = all.filter(d => d.resultStatus === 'parsed' && d.extraction.audit?.status === 'needs_review');
+  const list = scope === 'batch' ? batch : scope === 'failed' ? failed : scope === 'review' ? review : all;
   const filtered = list.filter((d) => matchesDrawing(d, query));
   useEffect(() => {
     activeRow.current?.scrollIntoView({ block: 'nearest' });
@@ -92,11 +97,12 @@ export function ParseTaskList({ drawings, session, onCollapse }: Props) {
         <input className="library-input h-8 w-full pl-7" type="search" placeholder="文件名、路径、图号或图名"
           aria-label="搜索解析任务" value={query} onChange={(event) => setQuery(event.target.value)} />
       </label>
-      <div className="flex gap-1 px-2 py-2">
-        {([['all', '全部', all.length], ['batch', '本次', batch.length], ['failed', '失败', failed.length]] as const)
+      <div className="grid grid-cols-4 gap-1 px-2 py-2">
+        {([['all', '全部', all.length], ['batch', '本次', batch.length], ['review', '待复核', review.length], ['failed', '失败', failed.length]] as const)
           .map(([value, name, count]) => (
             <button key={value} className="flex-1 rounded py-1 text-[11px] text-slate-600 hover:bg-slate-50 aria-pressed:bg-blue-50 aria-pressed:text-blue-700"
-              aria-pressed={scope === value} onClick={() => setScope(value)}>{name} {count}</button>
+              aria-pressed={scope === value} onClick={() => setScope(value)}>{name}
+              <span className={'block tabular-nums ' + (value === 'review' && count ? 'font-semibold text-amber-800' : '')}>{count}</span></button>
           ))}
       </div>
       {scope === 'failed' && filtered.length > 1 && (
@@ -108,7 +114,7 @@ export function ParseTaskList({ drawings, session, onCollapse }: Props) {
           {query.trim() ? '重试匹配的 ' : '重试全部 '}{filtered.length} 项
         </button>
       )}
-      <div className="min-h-0 flex-1 divide-y divide-slate-100 overflow-y-auto border-t border-slate-100">
+      <div className="relative min-h-0 flex-1 divide-y divide-slate-100 overflow-y-auto border-t border-slate-100">
         {filtered.map((d) => {
           const status = session.status(d);
           const path = d.relativePath || d.fileName;
@@ -166,6 +172,8 @@ export function ParseTaskList({ drawings, session, onCollapse }: Props) {
                 <p className="mt-1 text-[11px] text-slate-500">已自动重试 {d.lastAttempt.autoRetries} 次</p>
               )}
               {status === 'error' && <p className="mt-1.5 line-clamp-2 break-all text-[11px] text-red-700" title={d.lastAttempt?.error}>{d.lastAttempt?.error}</p>}
+              {d.resultStatus === 'parsed' && d.extraction.audit?.status === 'needs_review' &&
+                <p className="mt-1 line-clamp-2 break-words text-[11px] text-amber-800">{d.extraction.audit.issues[0]?.message}</p>}
             </div>
           );
         })}

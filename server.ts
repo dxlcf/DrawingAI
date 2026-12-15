@@ -1,3 +1,4 @@
+import { normalizeEngineeringNumbers } from './src/lib/engineeringNumbers.ts';
 import 'dotenv/config';
 import { createServer } from 'node:http';
 import { mountParseTasks } from './server/taskRoutes.ts';
@@ -5,6 +6,7 @@ import { mountSearch } from './server/search/routes.ts';
 import { type AnalysisInput } from './server/prepare.ts';
 import { analyzeBaseline } from './server/extraction.ts';
 import { analyzeDwg } from './server/agent.ts';
+import { auditDrawing } from './server/drawingAudit.ts';
 import { CadError, checkCad, convertDwg, parseDwg } from './server/cad.ts';
 import { Progress } from './server/progress.ts';
 import { discoverModels, testVision } from './server/discovery.ts';
@@ -73,6 +75,8 @@ async function analyzeDrawing(input: AnalysisInput, progress: Progress) {
         undefined,
         progress
       );
+  extraction.audit = await auditDrawing(extraction, imageDataUrl, openAiCfg, progress, cad, input.geometry, dxfTextContext);
+  normalizeEngineeringNumbers(extraction);
   return extraction;
 }
 

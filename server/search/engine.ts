@@ -15,17 +15,23 @@ import type { SearchIndexer } from './indexer.ts';
 export interface Match {
   page: string;
   refs: string[];
+  cosine?: number;
 }
 export type SearchTool = 'search_semantic' | 'search_visual' | 'search_fulltext' | 'search_structured';
-type Lane = { name: string; rows: Match[]; weight?: number };
+type Lane = { name: string; rows: Match[]; weight?: number; kind?: Channel };
 type Options = { tools?: SearchTool[]; filters?: SearchFilters; steps?: SearchTrace[]; full?: boolean };
 
 export function fuse(lanes: Lane[]) {
-  const merged = new Map<string, { page: string; score: number; channels: string[]; refs: Set<string> }>();
+  type Merged = Pick<SearchHit, 'score' | 'channels' | 'similarities'> & { page: string; refs: Set<string> };
+  const merged = new Map<string, Merged>();
   for (const lane of lanes) {
     const seen = new Set<string>();
     for (const row of lane.rows) {
-      const m = merged.get(row.page) || { page: row.page, score: 0, channels: [], refs: new Set<string>() };
+      const m: Merged = merged.get(row.page) || { page: row.page, score: 0, channels: [], refs: new Set<string>() };
+      if (lane.kind && row.cosine != null && Number.isFinite(row.cosine)) {
+        m.similarities ??= {};
+        m.similarities[lane.kind] = Math.max(m.similarities[lane.kind] ?? -Infinity, row.cosine);
+      }
       if (!seen.has(row.page)) {
         seen.add(row.page);
         m.score += (lane.weight ?? 1) / (60 + seen.size);
@@ -176,7 +182,7 @@ export class SearchEngine {
       const page = x.payload.page_id;
       if (!pages.has(page) || x.payload.library !== library || x.payload.project !== project) continue;
       const row = valid.get(x.id, project, page, model);
-      if (row) found.push({ page, refs: JSON.parse(String(row.refs)) });
+      if (row) found.push({ page, refs: JSON.parse(String(row.refs)), cosine: x.score });
     }
     return found;
   }
@@ -247,7 +253,7 @@ export class SearchEngine {
                 kind === 'text' ? 'search_semantic' : 'search_visual',
                 new Set(rows.map((x) => x.page)).size + ' 张候选'
               );
-              return { name, rows };
+              return { name, kind, rows };
             } catch (e) {
               signal.throwIfAborted();
               if (e instanceof SearchError) throw e;
@@ -289,7 +295,7 @@ export class SearchEngine {
       evidence.sort((a, b) => priority(b) - priority(a));
       return {
         p,
-        hit: { id: p.drawing, page: p.page, score: m.score, channels: m.channels, evidence } as SearchHit,
+        hit: { id: p.drawing, page: p.page, score: m.score, similarities: m.similarities, channels: m.channels, evidence } satisfies SearchHit,
       };
     });
     if (

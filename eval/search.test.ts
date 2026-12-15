@@ -124,6 +124,72 @@ function setup(t: TestContext, vectors: Qdrant = new MemoryPoints()) {
   return { library, db, provider, index, engine, add, flush };
 }
 
+test('历史明细小数同步更新 BOM 和检索，仅改动已校对记录中的数值格式', t => {
+  const { db, library, add } = setup(t);
+  const r = drawing('明细校对');
+  r.resultStatus = 'reviewed';
+  r.extraction.bom_items = [{ id: 'b', seq: '1', part_number: 'A1,2', name: '垫片', material: '钢',
+    quantity: 2, unit_weight: '0,50 kg', notes: '人工备注 总重：1，00 kg' }];
+  add(r);
+  const expected = library.read(r.id)!;
+  expected.version = 2;
+  expected.extraction.bom_items[0].unit_weight = '0.50 kg';
+  expected.extraction.bom_items[0].notes = '人工备注 总重：1.00 kg';
+  db.exec("DELETE FROM drawing_migrations WHERE name='engineering-numbers-v1'");
+  const reopened = new DrawingStore(db);
+  assert.deepEqual(reopened.read(r.id), expected);
+  assert.equal(reopened.projects.graph('default').sheets[0].items[0].unit_weight, '0.50 kg');
+  assert.ok(db.prepare("SELECT 1 FROM search_evidence WHERE raw LIKE '%1.00 kg%'").get());
+  reopened.projects.close();
+});
+
+test('尺寸已升级的库单独转换图签重量，保留校对内容和其他逗号', t => {
+  const { db, library, add } = setup(t);
+  const r = drawing('重量校对');
+  r.resultStatus = 'reviewed';
+  r.extraction.flags.process_and_precision_flags = ['重量7,01kg', '版本1,2'];
+  r.extraction.standalone_texts = [{ id: 'a', type: '说明', text: '重量：0，065 kg；批次1,2', box_2d: [1,2,3,4] }];
+  r.extraction.semantic_dimensions = [dim('12,5')];
+  add(r);
+  const expected = library.read(r.id)!;
+  expected.version = 2;
+  expected.extraction.flags.process_and_precision_flags[0] = '重量7.01kg';
+  expected.extraction.standalone_texts[0].text = '重量：0.065 kg；批次1,2';
+  db.exec("DELETE FROM drawing_migrations WHERE name='title-weight-v1'");
+  for (let i = 0; i < 2; i++) {
+    const reopened = new DrawingStore(db);
+    assert.deepEqual(reopened.read(r.id), expected);
+    reopened.projects.close();
+  }
+});
+
+test('历史尺寸只迁移一次，保留人工校对和项目归属，同步检索原文', t => {
+  const { db, library, add } = setup(t);
+  const r = drawing('历史图');
+  r.resultStatus = 'reviewed';
+  r.extraction.semantic_dimensions = [
+    { ...dim('Φ12,50±0，02'), semantic_key: '人工确认孔径', numeric_value: 12.5 },
+    { ...dim('M50 x 1,5'), category: '引线注释' },
+    { ...dim('0,48 kg'), category: '引线注释' },
+  ];
+  add(r, 'other');
+  add(drawing('无需转换'));
+  const before = library.read(r.id)!;
+  db.exec("DELETE FROM drawing_migrations WHERE name='decimal-comma-v1'");
+  for (let i = 0; i < 2; i++) {
+    const reopened = new DrawingStore(db);
+    const after = reopened.read(r.id)!;
+    assert.deepEqual(after.extraction.semantic_dimensions.map(d => d.value), ['Φ12.50±0.02', 'M50 x 1.5', '0,48 kg']);
+    assert.equal(after.version, 2);
+    assert.equal(reopened.read('无需转换')!.version, 1);
+    assert.ok(db.prepare('SELECT 1 FROM search_evidence WHERE raw=?').get('Φ12.50±0.02'));
+    assert.ok(reopened.projects.graph('other').sheets[0].specs.includes('Φ12.50±0.02'));
+    after.extraction.semantic_dimensions.forEach((d, j) => d.value = before.extraction.semantic_dimensions[j].value);
+    assert.deepEqual({ ...after, version: 1 }, before);
+    reopened.projects.close();
+  }
+});
+
 test('全半角代号、配合、公差、材料牌号和单位规范化', () => {
   assert.deepEqual(materialParts('304-2B δ3'), { grade: '304', surface: '2B', thickness: 3 });
   assert.equal(materialParts('304组件').grade, '304');
@@ -176,6 +242,19 @@ test('SQL 联合条件在同一标注或表行成立，引用对应原文，项�
   assert.match(lexical.warnings.join(), /Qdrant/);
   assert.ok(lexical.hits.every((h) => h.evidence.some((x) => x.target === 'tech:0')));
   assert.equal((await engine.search('default', { query: 'Ａ－０１' }, signal)).total, 1);
+});
+
+test('向量相似度按通道取最高值，保留负分和零分，关键词不产生相似度', () => {
+  const rows = fuse([
+    { name: '文本语义', kind: 'text', rows: [
+      { page: 'a', refs: [], cosine: -0.35 },
+      { page: 'a', refs: [], cosine: -0.12 },
+    ] },
+    { name: '整图相似', kind: 'image', rows: [{ page: 'a', refs: [], cosine: 0 }] },
+    { name: '关键词', rows: [{ page: 'b', refs: [] }] },
+  ]);
+  assert.deepEqual(rows[0].similarities, { text: -0.12, image: 0 });
+  assert.equal(rows[1].similarities, undefined);
 });
 
 test('RRF 同一通道每页只计一次，保留多个证据及权重', () => {
@@ -238,6 +317,7 @@ test('失败重试、暂停恢复、同图复用、冷启动重建、模型切�
   await flush();
   await assert.rejects(engine.search('other', { query: '', reference: ref }, signal), /参考图/);
   const similar = await engine.search('default', { query: '', reference: { drawing: 'A' } }, signal);
+  assert.deepEqual(similar.hits[0].similarities, { image: 1 });
   assert.deepEqual(
     similar.hits.map((h) => h.id),
     ['B']
@@ -246,6 +326,7 @@ test('失败重试、暂停恢复、同图复用、冷启动重建、模型切�
   const hybrid = await engine.search('default', { query: '抛光', visual: true }, signal, { steps });
   assert.equal(hybrid.total, 2);
   assert.equal(hybrid.hits[0].channels.length, 3);
+  assert.deepEqual(hybrid.hits[0].similarities, { text: 1, image: 1 });
   assert.ok(steps.some((s) => s.tool === 'rerank'));
   t.mock.method(provider, 'rerank', async () => {
     throw new Error('timeout');

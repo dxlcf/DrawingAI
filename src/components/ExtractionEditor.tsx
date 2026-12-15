@@ -418,7 +418,7 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
               }}
               className="px-3.5 py-3"
             >
-              <div className="flex items-center justify-between gap-2 mb-2.5">
+              <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
                   <h3 className="text-[11px] font-semibold text-slate-500">视图区标注</h3>
                   <span className="text-[11px] font-mono tabular-nums text-slate-400">
@@ -449,12 +449,8 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
                 </div>
               </div>
 
-              {groupedDimensions.length === 0 ? (
-                <div className="py-3 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded">
-                  暂无数据
-                </div>
-              ) : (
-                <div className="space-y-3">
+              {groupedDimensions.length > 0 && (
+                <div className="mt-2.5 space-y-3">
                   {groupedDimensions.map((group, gIdx) => {
                     const isTextGroup =
                       group.category === '视图标识' || group.category === '引线注释';
@@ -578,7 +574,7 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
               }}
               className="px-3.5 py-3"
             >
-              <div className="flex items-center justify-between gap-2 mb-2">
+              <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
                   <h3 className="text-[11px] font-semibold text-slate-500">明细栏 / BOM</h3>
                   <span className="text-[11px] font-mono tabular-nums text-slate-400">
@@ -595,12 +591,8 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
                 </button>
               </div>
 
-              {extraction.bom_items.length === 0 ? (
-                <div className="py-3 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded">
-                  暂无数据
-                </div>
-              ) : (
-                <div className="border border-slate-200 rounded-md overflow-x-auto">
+              {extraction.bom_items.length > 0 && (
+                <div className="mt-2 border border-slate-200 rounded-md overflow-x-auto">
                   <table className="w-full text-xs border-collapse">
                     <thead>
                       <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
@@ -731,7 +723,7 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
               }}
               className="px-3.5 py-3"
             >
-              <div className="flex items-center justify-between gap-2 mb-2">
+              <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
                   <h3 className="text-[11px] font-semibold text-slate-500">工程附表</h3>
                   <span className="text-[11px] font-mono tabular-nums text-slate-400">
@@ -748,12 +740,8 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
                 </button>
               </div>
 
-              {extraction.other_tables.length === 0 ? (
-                <div className="py-3 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded">
-                  暂无数据
-                </div>
-              ) : (
-                <div className="space-y-3">
+              {extraction.other_tables.length > 0 && (
+                <div className="mt-2 space-y-3">
                   {extraction.other_tables.map((tbl) => (
                     <div
                       key={tbl.id}
@@ -959,7 +947,7 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
               }}
               className="px-3.5 py-3"
             >
-              <div className="flex items-center justify-between gap-2 mb-2">
+              <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
                   <h3 className="text-[11px] font-semibold text-slate-500">技术要求</h3>
                   <span className="text-[11px] font-mono tabular-nums text-slate-400">
@@ -976,12 +964,8 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
                 </button>
               </div>
 
-              {extraction.technical_requirements.length === 0 ? (
-                <div className="py-3 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded">
-                  暂无数据
-                </div>
-              ) : (
-                <div className="border border-slate-200 rounded-md divide-y divide-slate-100 overflow-hidden">
+              {extraction.technical_requirements.length > 0 && (
+                <div className="mt-2 border border-slate-200 rounded-md divide-y divide-slate-100 overflow-hidden">
                   {extraction.technical_requirements.map((req, idx) => {
                     const rowId = `tech:${idx}`;
                     const isSelected = selectedId === rowId;
@@ -1035,7 +1019,7 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
               }}
               className="px-3.5 py-3"
             >
-              <div className="flex items-center justify-between gap-2 mb-2">
+              <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
                   <h3 className="text-[11px] font-semibold text-slate-500">独立说明</h3>
                   <span className="text-[11px] font-mono tabular-nums text-slate-400">
@@ -1052,12 +1036,8 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
                 </button>
               </div>
 
-              {extraction.standalone_texts.length === 0 ? (
-                <div className="py-3 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded">
-                  暂无数据
-                </div>
-              ) : (
-                <div className="border border-slate-200 rounded-md divide-y divide-slate-100 overflow-hidden">
+              {extraction.standalone_texts.length > 0 && (
+                <div className="mt-2 border border-slate-200 rounded-md divide-y divide-slate-100 overflow-hidden">
                   {extraction.standalone_texts.map((txt) => {
                     const isSelected = selectedId === txt.id;
                     return (

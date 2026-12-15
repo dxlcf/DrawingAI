@@ -80,7 +80,19 @@ export interface LayoutRegion {
   box_2d: Box2D;
 }
 
+export type AuditSection = 'title' | 'bom' | 'tables' | 'tech' | 'standalone';
+export interface DrawingAudit {
+  status: 'passed' | 'needs_review';
+  issues: { section: AuditSection | 'audit'; message: string }[];
+  rounds?: {
+    regions: { section: AuditSection; box: Box2D; anchors: number }[];
+    edits: { path: string; before: string; after: string; quote: string }[];
+    outcome: string;
+  }[];
+}
+
 export interface DrawingExtractionResult {
+  audit?: DrawingAudit;
   review_notes?: string[];
   positioningVersion?: number;
   layout_regions: LayoutRegion[]; // 版面解析：图面宏观功能分区

@@ -1,12 +1,15 @@
+import { normalizeEngineeringNumbers } from '../src/lib/engineeringNumbers.ts';
 import express from 'express';
 import multer from 'multer';
 import type { DatabaseSync } from 'node:sqlite';
+import { normalizeTitleWeights } from './titleWeight.ts';
 import type { DrawingRecord } from '../src/types/drawing.ts';
 import { mergeOutput, type TaskOutput } from '../src/lib/parseQueue.ts';
 import { ProjectStore } from './projectStore.ts';
 import { ProjectError } from './bomRules.ts';
 import { DEFAULT_PROJECT } from '../src/types/bom.ts';
 import { SearchStore } from './search/store.ts';
+import { dimensionText } from './dimensionText.ts';
 import { checkDrawing } from './drawingChecks.ts';
 import { repairDwgPreview } from './prepare.ts';
 
@@ -56,7 +59,41 @@ export class DrawingStore {
         return record;
       });
     });
+    this.migrateDecimalCommas();
     this.search.bootstrap();
+  }
+
+  private migrateDecimalCommas() {
+    const db = this.db;
+    db.exec('CREATE TABLE IF NOT EXISTS drawing_migrations (name TEXT PRIMARY KEY)');
+    this.transaction(() => {
+      const register = db.prepare('INSERT OR IGNORE INTO drawing_migrations VALUES (?)');
+      const dimensions = register.run('decimal-comma-v1').changes;
+      const weights = register.run('title-weight-v1').changes;
+      const numbers = register.run('engineering-numbers-v1').changes;
+      if (!dimensions && !weights && !numbers) return;
+      const save = db.prepare('UPDATE drawings SET record=?,version=version+1 WHERE id=? AND version=?');
+      for (const { id } of db.prepare('SELECT id FROM drawings WHERE record IS NOT NULL').all()) {
+        const record = this.read(String(id));
+        if (!record || record.resultStatus === 'pending') continue;
+        let changed = !!weights && normalizeTitleWeights(record.extraction);
+        for (const dim of dimensions ? record.extraction.semantic_dimensions ?? [] : []) {
+          if (typeof dim.value !== 'string') continue;
+          const value = dimensionText(dim.value, dim.category);
+          if (value === dim.value) continue;
+          dim.value = value;
+          changed = true;
+        }
+        if (numbers && normalizeEngineeringNumbers(record.extraction, false)) changed = true;
+        if (!changed) continue;
+        const version = record.version!;
+        record.version = version + 1;
+        if (!save.run(JSON.stringify(record), id, version).changes) throw new Conflict('图纸版本已变化');
+        db.prepare('UPDATE dwg_preview_repairs SET version=? WHERE drawing=? AND version=?').run(record.version, id, version);
+        this.projects.update(record);
+        this.search.replace(record);
+      }
+    });
   }
 
   // Render outside transactions. An edit, deletion or new parse always takes priority.
@@ -191,6 +228,9 @@ export class DrawingStore {
       ) {
         return void res.status(400).json({ error: '图纸数据不完整。' });
       }
+      // Only the server's analysis pipeline can grant automatic approval.
+      delete record.extraction.audit;
+      normalizeEngineeringNumbers(record.extraction);
       this.transaction(() => {
         // Tombstones also prevent a second browser from restoring deleted legacy records.
         const added = this.db
@@ -222,9 +262,10 @@ export class DrawingStore {
       if (!old || old.version !== req.body.version)
         throw new Conflict('图纸已在其他页面更新或删除，请刷新后再校对。');
       if (!req.body.extraction?.title_block) return void res.sendStatus(400);
+      normalizeEngineeringNumbers(req.body.extraction);
       const next = {
         ...old,
-        extraction: { ...req.body.extraction, review_notes: undefined },
+        extraction: { ...req.body.extraction, review_notes: undefined, audit: undefined },
         resultStatus: 'reviewed' as const,
         lastAttempt: undefined,
         updatedAt: new Date().toISOString(),

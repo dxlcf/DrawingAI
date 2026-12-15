@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createEmptyExtraction, type Box2D, type TitleBlock } from '../src/types/drawing.ts';
-import { root, save, verified, type Sample } from './dataset.ts';
+import { dataset, root, save, verified, type Sample } from './dataset.ts';
 
 interface Source {
   case_id: string;
@@ -31,6 +31,7 @@ interface Answer extends Source {
 }
 
 const source = process.argv[2];
+if (dataset !== 'dwg30') throw Error('旧集导入器只能写入 dwg30，请先取消 DRAWINGAI_EVAL_DATASET 设置');
 if (!source) throw new Error('请传入含 inputs.jsonl 和 answers.jsonl 的评测数据目录');
 // SHA256SUMS hashes actual file bytes, including the line endings of the region files.
 const sums = new Map(

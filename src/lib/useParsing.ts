@@ -6,6 +6,7 @@ import type { ParseTrace } from './progress';
 import { fetchPage, submitTasks } from './taskClient';
 import { useBackendQueue } from './useBackendQueue';
 import { alignStoredPage } from './pdfPipeline';
+import { positioningVersion } from './alignDrawing';
 
 export function useParsing(
   drawings: DrawingRecord[],
@@ -63,7 +64,7 @@ export function useParsing(
   const saved = id ? byId.get(id) : undefined;
   const [aligned, setAligned] = useState<{ source: DrawingRecord; result: DrawingRecord }>();
   const legacy = !running && !queued && !draft && saved?.resultStatus === 'parsed' &&
-    !saved.extraction.positioningVersion && saved.imageDataUrl ? saved : undefined;
+    (saved.extraction.positioningVersion ?? 0) < positioningVersion && saved.imageDataUrl ? saved : undefined;
   useEffect(() => {
     if (!legacy) return;
     let disposed = false;
@@ -157,7 +158,8 @@ export function useParsing(
     setSaving(true);
     setError('');
     try {
-      await save({ ...record, resultStatus: 'reviewed', lastAttempt: undefined, updatedAt: new Date().toISOString() });
+      await save({ ...record, extraction: { ...record.extraction, audit: undefined, review_notes: undefined },
+        resultStatus: 'reviewed', lastAttempt: undefined, updatedAt: new Date().toISOString() });
       setDraft(undefined);
       setMessage('校对结果已保存。');
     } catch (err) {

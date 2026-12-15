@@ -45,6 +45,7 @@ export interface Evidence {
   source: string;
 }
 export interface SearchHit {
+  similarities?: Partial<Record<Channel, number>>;
   id: string;
   page: number;
   score: number;

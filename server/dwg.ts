@@ -377,6 +377,8 @@ export function looseParts(texts: Mark[]) {
         if (head) values.set(head.text, m.text);
       }
       if (!values.get('名称') || !values.get('数量') || !values.get('序号')) continue;
+      const total = values.get('总重');
+      if (total) values.set('备注', [values.get('备注'), '总重：' + total].filter(Boolean).join(' '));
       rows.push(keys.map((k) => values.get(k) || '') as PartsRow);
       for (const m of [...row, ...heads]) used.add(m);
     }

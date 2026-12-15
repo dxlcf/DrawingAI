@@ -3,6 +3,7 @@ import { PROGRESS_MIME, type ProgressEvent, type StepEvent, type StepId } from '
 import type { Usage } from './model.ts';
 
 export interface ModelHooks {
+  onStage?: (detail: string) => void;
   signal?: AbortSignal;
   onChars?: (count: number) => void;
   onRetry?: (description: string) => void;
@@ -81,6 +82,11 @@ export class Progress {
     try {
       const result = await action({
         signal: this.signal,
+        onStage: detail => {
+          step.detail = detail;
+          step.chars = 0;
+          this.emit(step);
+        },
         onChars: this.streaming
           ? (count) => {
               step.chars = count;
@@ -97,7 +103,10 @@ export class Progress {
         },
         onUsage: (usage) => {
           onUsage?.(usage);
-          if (usage.prompt || usage.completion) step.tokens = { input: usage.prompt, output: usage.completion };
+          if (usage.prompt || usage.completion) step.tokens = {
+            input: (step.tokens?.input ?? 0) + usage.prompt,
+            output: (step.tokens?.output ?? 0) + usage.completion,
+          };
         },
       });
       if (this.streaming) {

@@ -12,6 +12,7 @@ tmp/*-dev.out
 # Private drawings, annotations and model outputs
 eval/dwg30/inputs/
 eval/dwg30/labels/
+eval/dwg30-next/
 eval/runs/
 output/playwright/
 output/pdf/

@@ -1,11 +1,9 @@
+import { DrawingSheetImage, DrawingViewSwitch } from './DrawingDisplay';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   ChevronDown,
-  FileImage,
   FolderOpen,
-  LayoutGrid,
-  List,
   Maximize2,
   ImagePlus,
   Loader2,
@@ -511,28 +509,8 @@ export function DrawingSearchView({
                 取消
               </button>
             )}
-            <div
-              aria-label="结果视图"
-              role="group"
-              className="ml-auto flex gap-0.5 rounded-lg border border-slate-200 bg-white p-0.5"
-            >
-              {(
-                [
-                  ['网格视图', LayoutGrid, true],
-                  ['列表视图', List, false],
-                ] as const
-              ).map(([label, Icon, value]) => (
-                <button
-                  key={label}
-                  title={label}
-                  aria-label={label}
-                  aria-pressed={grid === value}
-                  className="grid h-6 w-8 place-items-center rounded-md hover:text-blue-700 aria-pressed:bg-blue-50 aria-pressed:text-blue-700"
-                  onClick={() => setGrid(value)}
-                >
-                  <Icon size={15} />
-                </button>
-              ))}
+            <div className="ml-auto">
+              <DrawingViewSwitch label="结果视图" grid={grid} setGrid={setGrid} />
             </div>
           </div>
           <div
@@ -599,22 +577,13 @@ export function DrawingSearchView({
                         aria-label={'查看结果 ' + title}
                         onClick={() => onOpenDrawing(d)}
                         className={
-                          'drawing-sheet group relative flex shrink-0 items-center justify-center overflow-hidden p-3 ' +
+                          'drawing-sheet group relative flex shrink-0 items-center justify-center overflow-hidden p-2 ' +
                           (grid
-                            ? 'h-44 border-b border-slate-200'
+                            ? 'h-52 border-b border-slate-200'
                             : 'w-[30%] max-w-60 border-r border-slate-200 @max-md:p-1.5')
                         }
                       >
-                        {d.thumbnailDataUrl || d.imageDataUrl ? (
-                          <img
-                            loading="lazy"
-                            className="max-h-36 max-w-full bg-white object-contain shadow-[0_1px_5px_#33415526] transition-transform duration-300 group-hover:scale-105"
-                            alt={title}
-                            src={d.thumbnailDataUrl || d.imageDataUrl}
-                          />
-                        ) : (
-                          <FileImage size={28} className="text-slate-400" />
-                        )}
+                        <DrawingSheetImage record={d} title={title} />
                         <span className="absolute top-2 left-2 rounded border border-slate-200 bg-white/95 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600">
                           {result?.ranked
                             ? '#' + String(i + 1).padStart(2, '0')
@@ -640,6 +609,15 @@ export function DrawingSearchView({
                             <FolderOpen size={12} className="shrink-0" />
                             <span className="truncate">{meta}</span>
                           </p>
+                        )}
+                        {hit?.similarities && (
+                          <div
+                            className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[11px] font-medium tabular-nums text-teal-800"
+                            title="向量余弦相似度，文本取命中片段的最高值。最终排序还会考虑其他检索结果和重排。"
+                          >
+                            {hit.similarities.text != null && <span>文本相似度 {(hit.similarities.text * 100).toFixed(1)}%</span>}
+                            {hit.similarities.image != null && <span>整图相似度 {(hit.similarities.image * 100).toFixed(1)}%</span>}
+                          </div>
                         )}
                         {e.flags.summary && (
                           <p
