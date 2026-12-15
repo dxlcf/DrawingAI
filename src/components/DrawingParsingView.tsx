@@ -12,12 +12,14 @@ import type { ParsingSession } from '../lib/useParsing';
 import { TraceButton, PreparingDrawing } from './ParseProgress';
 import { ParsingChat } from './ParsingChat';
 import type { ChatSettings } from './AiChatPanel';
+import type { Evidence } from '../types/search';
 import { exportDrawingJson, exportSingleBomCsv } from '../lib/exportUtils';
 import { DrawingCanvas } from './DrawingCanvas';
 import { ParseTaskList, QueueProgress } from './ParseTaskList';
 import { ExtractionEditor, TITLE_FIELDS, type InspectorSectionId } from './ExtractionEditor';
 
 interface Props extends ChatSettings {
+  evidence?: Evidence;
   drawings: DrawingRecord[];
   session: ParsingSession;
   onManage: () => void;
@@ -244,7 +246,7 @@ function resolveHighlightById(
   return null;
 }
 
-export function DrawingParsingView({ drawings, session, onManage, settings, onOpenSettings }: Props) {
+export function DrawingParsingView({ drawings, session, onManage, settings, onOpenSettings, evidence }: Props) {
   const { record: activeRecord, liveLayout, running: isAnalyzing, progress, queued } = session;
   const workspaceRowRef = useRef<HTMLDivElement>(null);
   const [pane, setPane] = useState<'editor' | 'chat' | 'trace'>('editor');
@@ -254,6 +256,9 @@ export function DrawingParsingView({ drawings, session, onManage, settings, onOp
   const showChat = !canEdit || !!progress || pane !== 'editor';
   const blocked = session.busy || session.saving || page.loading;
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [showSource, setShowSource] = useState(true);
+  const source = showSource && canEdit && activeRecord?.id===evidence?.drawing && activeRecord?.version===evidence?.version &&
+    (activeRecord?.activePage||1)===evidence?.page ? evidence : undefined;
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [canvasHoverTarget, setCanvasHoverTarget] = useState<HighlightTarget | null>(null);
   const [scrollRequest, setScrollRequest] = useState<{
@@ -306,7 +311,7 @@ export function DrawingParsingView({ drawings, session, onManage, settings, onOp
   }, [draggingHandle, treeOpen, treeWidth]);
 
   useEffect(() => {
-    setSelectedId(null);
+    setSelectedId(source?.target || (source ? source.id : null));
     setHoveredId(null);
     setCanvasHoverTarget(null);
     setScrollRequest(null);
@@ -386,7 +391,9 @@ export function DrawingParsingView({ drawings, session, onManage, settings, onOp
   const resolvedHighlight: HighlightTarget | null =
     (hoveredId ? resolveHighlightById(hoveredId, activeRecord) : null) ||
     resolvedCanvasHover ||
-    resolveHighlightById(selectedId, activeRecord);
+    resolveHighlightById(selectedId, activeRecord) ||
+    (source?.box && selectedId===source.id ?
+      {kind:'text', id:source.id, label:source.label, value:source.raw, box_2d:source.box} : null);
 
   const start = async () => {
     if (page.displayed && await session.start(page.displayed)) setPane('chat');
@@ -575,6 +582,11 @@ export function DrawingParsingView({ drawings, session, onManage, settings, onOp
                   expanded={pane === 'trace'} onExpand={() => setPane('trace')} onClose={openResult} />
               </div>
               {canEdit && <div hidden={showChat} className="flex min-h-0 flex-1 flex-col">
+                {source && <div className="mb-2 flex items-start gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900">
+                  <div className="min-w-0 flex-1"><strong>检索依据 · 第 {source.page} 页 · {source.label}</strong>
+                    <div className="mt-1 max-h-24 overflow-auto break-words">{source.raw}</div></div>
+                  <button aria-label="关闭检索依据" onClick={()=>{setShowSource(false);setSelectedId(null);}}><X className="size-4"/></button>
+                </div>}
                 {activeRecord.lastAttempt && (
                   <button onClick={session.showAttempt} className="mb-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-left text-xs text-amber-800">
                     上次解析{activeRecord.lastAttempt.status === 'error' ? '失败' : '已停止'}，已保留原结果。点击查看过程

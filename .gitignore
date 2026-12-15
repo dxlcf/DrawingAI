@@ -4,6 +4,8 @@ dist/
 coverage/
 .DS_Store
 *.log
+tmp/*-dev.err
+tmp/*-dev.out
 .env*
 !.env.example
 

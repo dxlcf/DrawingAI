@@ -19,6 +19,7 @@ interface Work {
 type Snapshot = Omit<BomGraph, 'links'> & { links: StoredLink[] };
 
 export class ProjectStore {
+  onMove?: (drawing: string) => void;
   private db: DatabaseSync;
   private transaction: <T>(fn: () => T) => T;
   private pending = new Map<string, Work>();
@@ -162,6 +163,7 @@ export class ProjectStore {
       if (!move.run(to, id, from).changes || !update.run(now, id, version, id).changes)
         throw new ProjectError('图纸已变更或正在解析，未移动任何图纸。');
       ids.add(id);
+      this.onMove?.(id);
     }
     this.rebuild(from, ids);
     this.rebuild(to, ids);

@@ -1,5 +1,7 @@
 import 'dotenv/config';
+import { createServer } from 'node:http';
 import { mountParseTasks } from './server/taskRoutes.ts';
+import { mountSearch } from './server/search/routes.ts';
 import { type AnalysisInput } from './server/prepare.ts';
 import { analyzeBaseline } from './server/extraction.ts';
 import { analyzeDwg } from './server/agent.ts';
@@ -147,7 +149,8 @@ async function startServer() {
     }
   });
 
-  mountParseTasks(app, analyzeDrawing, safeAnalysisError);
+  const queue = mountParseTasks(app, analyzeDrawing, safeAnalysisError);
+  mountSearch(app, queue.library);
 
   // Existing API clients can still request a synchronous result or stream progress.
   app.post('/api/ai/analyze-drawing', async (req: Request, res: Response) => {
@@ -173,7 +176,7 @@ async function startServer() {
     res.once('close', () => controller.abort());
     try {
       const { mode, query, history, knowledgeBase, llmConfig } = req.body as {
-        mode?: 'parsing' | 'bom' | 'search';
+        mode?: 'parsing' | 'bom';
         query?: string;
         history?: Array<{ role: 'user' | 'model'; text: string }>;
         knowledgeBase?: unknown[];
@@ -185,12 +188,14 @@ async function startServer() {
         return;
       }
 
+      if (mode !== 'parsing' && mode !== 'bom') {
+        res.status(400).json({ error: '请指定问答范围。' });
+        return;
+      }
       const corpusJson = JSON.stringify(knowledgeBase ?? []);
       const scope = mode === 'parsing'
         ? '仅针对当前图纸的当前页回答。analysis 是解析步骤和公开输出。未成功完成时仅说明已有信息和进度，不得将中间输出视为最终结果。已有结果以当前结构化字段为准，校对可能已修改原始输出。'
-        : mode === 'bom'
-          ? '根据当前项目 BOM 回答。sheets.ref 唯一标识图纸，parent、child、候选 ref、latest_build.parents 使用此索引。row 是行号，seq 是物料序号。latest_build 只描述最近一次构建，historical 为 true 时不能据此判断当前关系。区分本次构建范围和全项目统计。candidates 中 evidence 是规则依据，score 是规则评分，ai 是未确认的推荐及其置信度和依据。进行中、失败或停止的构建没有写入新推荐。回答推荐问题时给出可核验的依据、冲突和建议核对项。'
-          : '检索当前项目已解析的图纸，包括标题栏、物料、工程附表、技术要求、语义标注、分类标签、摘要和已保存的直接父子关系。';
+        : '根据当前项目 BOM 回答。sheets.ref 唯一标识图纸，parent、child、候选 ref、latest_build.parents 使用此索引。row 是行号，seq 是物料序号。latest_build 只描述最近一次构建，historical 为 true 时不能据此判断当前关系。区分本次构建范围和全项目统计。candidates 中 evidence 是规则依据，score 是规则评分，ai 是未确认的推荐及其置信度和依据。进行中、失败或停止的构建没有写入新推荐。回答推荐问题时给出可核验的依据、冲突和建议核对项。';
 
       const systemInstruction = `你是 DrawingAI 工业工程图纸知识库的专业 RAG 检索与工程分析助手。
 ${scope}
@@ -287,10 +292,11 @@ ${corpusJson}
   });
 
   // Frontend serving: Vite middleware in dev, static dist in production
+  const http = createServer(app);
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, ws: { server: http } },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -303,7 +309,7 @@ ${corpusJson}
   }
 
   const host = process.env.DRAWINGAI_HOST || '127.0.0.1';
-  app.listen(PORT, host, () => {
+  http.listen(PORT, host, () => {
     console.log(`DrawingAI server running on http://${host}:${PORT}`);
   });
 }

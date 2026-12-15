@@ -6,12 +6,14 @@ import { mergeOutput, type TaskOutput } from '../src/lib/parseQueue.ts';
 import { ProjectStore } from './projectStore.ts';
 import { ProjectError } from './bomRules.ts';
 import { DEFAULT_PROJECT } from '../src/types/bom.ts';
+import { SearchStore } from './search/store.ts';
 
 export const SHARED = 'shared';
 class Conflict extends Error {}
 
 export class DrawingStore {
   readonly projects: ProjectStore;
+  readonly search: SearchStore;
   private db: DatabaseSync;
   constructor(db: DatabaseSync) {
     this.db = db;
@@ -26,6 +28,9 @@ export class DrawingStore {
       );
     `);
     this.projects = new ProjectStore(db, fn => this.transaction(fn));
+    this.search = new SearchStore(db, fn => this.transaction(fn), id => this.read(id));
+    this.projects.onMove = id => this.search.replace(this.read(id)!);
+    this.search.bootstrap();
   }
 
   transaction<T>(fn: () => T): T {
@@ -66,7 +71,10 @@ export class DrawingStore {
     this.db
       .prepare('UPDATE drawings SET version=version+1, record=?, updated=? WHERE id=?')
       .run(JSON.stringify(next), next.updatedAt, id);
-    if (output.trace.status === 'done') this.projects.update(next);
+    if (output.trace.status === 'done') {
+      this.projects.update(next);
+      this.search.replace(next);
+    }
   }
 
   routes() {
@@ -130,6 +138,7 @@ export class DrawingStore {
         files.forEach((file, i) =>
           insert.run(record.id, i, info[i].name, file.mimetype, info[i].modified, file.buffer),
         );
+        this.search.replace({ ...record, projectId: req.query.legacy === '1' ? DEFAULT_PROJECT : projectId });
         if (req.query.legacy === '1' && record.syncedJobId) {
           this.db
             .prepare('UPDATE jobs SET owner=? WHERE id=? AND drawing=? AND output IS NULL')
@@ -159,6 +168,7 @@ export class DrawingStore {
           .prepare('UPDATE drawings SET record=?,updated=?,version=? WHERE id=?')
           .run(JSON.stringify(next), next.updatedAt, next.version, id);
         this.projects.update(next);
+        this.search.replace(next);
       });
       res.json({ version: next.version, updatedAt: next.updatedAt });
     });
@@ -173,6 +183,7 @@ export class DrawingStore {
           .run(id, Number(req.get('If-Match')));
         if (!changed.changes) throw new Conflict('图纸已更新或删除，请刷新后重试。');
         this.projects.remove(id);
+        this.search.remove(id);
         this.db.prepare('DELETE FROM sources WHERE drawing=?').run(id);
         this.db.prepare('DELETE FROM jobs WHERE owner=? AND drawing=?').run(SHARED, id);
       });

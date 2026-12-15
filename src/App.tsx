@@ -27,6 +27,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { ProjectManager } from './components/ProjectManager';
 import { useProjects } from './lib/useProjects';
 import { DEFAULT_PROJECT } from './types/bom';
+import type { Evidence } from './types/search';
 
 export default function App() {
   const [activeModule, setActiveModule] = useState<ActiveModule>('management');
@@ -38,6 +39,7 @@ export default function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [searchVisited, setSearchVisited] = useState(false);
   const [resultViewKey, setResultViewKey] = useState(0);
+  const [evidence, setEvidence] = useState<Evidence>();
   const [managing, setManaging] = useState(false);
   const [uploading, setUploading] = useState(false);
 
@@ -107,11 +109,12 @@ export default function App() {
     setMobileNavOpen(false);
   }
 
-  async function openDrawing(record: DrawingRecord, start = false) {
+  async function openDrawing(record: DrawingRecord, start = false, source?: Evidence) {
     const retry = start && record.lastAttempt && !hasResult(record);
     const accepted = retry ? await session.retry(record, record.activePage)
       : start ? await session.start(record) : session.select(record);
     if (!accepted) return false;
+    setEvidence(source);
     if (!start && hasResult(record) && !session.locked(record.id)) {
       session.closeProgress(record);
       // An explicit result link should open the saved page, even after paging elsewhere.
@@ -327,12 +330,12 @@ export default function App() {
                 />
               </div>
               <div hidden={activeModule !== 'parsing'} className="h-full min-h-0">
-                <DrawingParsingView key={store.id + resultViewKey} drawings={session.tasks} session={session}
+                <DrawingParsingView key={store.id + resultViewKey} drawings={session.tasks} session={session} evidence={evidence}
                   settings={settings} onOpenSettings={() => setSettingsOpen(true)} onManage={() => navigate('management')} />
               </div>
               <div hidden={activeModule !== 'search'} className="h-full min-h-0">
                 {(searchVisited || activeModule === 'search') && (
-                  <DrawingSearchView key={store.id} graph={store.graph} drawings={results} onOpenDrawing={openDrawing}
+                  <DrawingSearchView key={store.id} projectId={store.id} graph={store.graph} drawings={results} onOpenDrawing={(r,e)=>openDrawing(r,false,e)}
                     settings={settings} onOpenSettings={() => setSettingsOpen(true)} />
                 )}
               </div>

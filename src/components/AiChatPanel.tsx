@@ -5,6 +5,8 @@ import {
 } from 'lucide-react';
 import type { AppSettings, DrawingRecord, RagMessage } from '../types/drawing';
 import { askAssistant, citationMatches, type ChatMode } from '../lib/chat';
+import { askSearch, type SearchContext } from '../lib/searchClient';
+import type { SearchAnswer } from '../types/search';
 
 export interface ChatSettings {
   settings: AppSettings;
@@ -17,7 +19,8 @@ interface Props extends ChatSettings {
   prompts: string[];
   placeholder: string;
   disabledReason?: string;
-  getKnowledgeBase: () => unknown[];
+  getKnowledgeBase?: () => unknown[];
+  search?: SearchContext;
   drawings: DrawingRecord[];
   onOpenDrawing: (record: DrawingRecord) => void;
   onAmbiguous?: (value: string) => void;
@@ -51,7 +54,7 @@ export function ChatSidebar({ open, onClose, ...props }: Props & { open: boolean
 
 export function AiChatPanel(props: Props) {
   const { mode, scope, prompts, disabledReason, settings, onOpenSettings, onClose, children } = props;
-  const [messages, setMessages] = useState<RagMessage[]>([]);
+  const [messages, setMessages] = useState<(RagMessage & { result?: SearchAnswer })[]>([]);
   const [draft, setDraft] = useState('');
   const [question, setQuestion] = useState('');
   const [error, setError] = useState('');
@@ -84,11 +87,12 @@ export function AiChatPanel(props: Props) {
     if (query === draft.trim()) setDraft('');
     const timestamp = new Date().toISOString();
     try {
-      const answer = await askAssistant(mode, query, messages, props.getKnowledgeBase(), settings.llm, controller.signal);
+      const result = props.search ? await askSearch(props.search, query, messages, settings.llm, controller.signal) : undefined;
+      const answer = result?.answer ?? await askAssistant(mode, query, messages, props.getKnowledgeBase?.() ?? [], settings.llm, controller.signal);
       if (controller.signal.aborted) return;
       setMessages(prev => [...prev,
         { id: 'u-' + prev.length, role: 'user', text: query, timestamp },
-        { id: 'm-' + prev.length, role: 'model', text: answer, timestamp: new Date().toISOString() },
+        { id: 'm-' + prev.length, role: 'model', text: answer, result, timestamp: new Date().toISOString() },
       ]);
       setQuestion('');
     } catch (err) {
@@ -98,7 +102,19 @@ export function AiChatPanel(props: Props) {
     }
   }
 
-  function citation(part: string, key: number) {
+  function citation(part: string, key: number, result?: SearchAnswer) {
+    if (result) {
+      const match = part.match(/^\[证据[:：](\d+)\]$/);
+      if (!match) return part;
+      const evidence = result.citations[Number(match[1])-1];
+      const record = evidence && props.drawings.find(d=>d.id===evidence.drawing);
+      if (!record || record.version!==evidence.version) return <span className="text-amber-700" key={key}>（证据已更新）</span>;
+      return <button type="button" key={key} onClick={()=>props.search?.onEvidence(evidence)}
+        title={(record.relativePath||record.fileName)+' · '+evidence.label+' · '+evidence.raw}
+        className="mx-0.5 inline-flex max-w-full items-center gap-1 rounded border border-blue-200 bg-blue-50 px-1.5 text-[11px] text-blue-700 hover:bg-blue-100">
+        <span className="truncate">{match[1]} · {record.extraction.title_block.part_name||record.fileName} · {evidence.label}</span><ExternalLink className="size-3 shrink-0" />
+      </button>;
+    }
     const byFile = part.startsWith('[文件');
     const value = part.slice(4, -1).trim();
     const found = citationMatches(props.drawings, value, byFile);
@@ -148,7 +164,24 @@ export function AiChatPanel(props: Props) {
         )}
         <div role="log" aria-label="问答记录" className="space-y-4">
           {messages.map(m => <div key={m.id}>
-            {m.role === 'user' ? userBubble(m.text) : <Answer text={m.text} citation={citation} />}
+            {m.result && <details className="mb-2 text-[11px] text-slate-500">
+              <summary className="cursor-pointer hover:text-blue-700">检索过程 · {m.result.steps.length} 项操作 · {m.result.citations.length} 条引用</summary>
+              <ol className="mt-1 space-y-1 border-l-2 border-blue-100 pl-2">
+                {m.result.steps.map((s,i)=><li key={i}><span className="mr-1 font-medium text-slate-700" title={s.tool}>{toolNames[s.tool]||s.tool}</span>{s.detail}</li>)}
+              </ol>
+              {m.result.matches.map(({evidence,channels})=>{
+                const record=props.drawings.find(d=>d.id===evidence.drawing);
+                if(!record||record.version!==evidence.version) return null;
+                return <button key={evidence.drawing} type="button" onClick={()=>props.search?.onEvidence(evidence)}
+                  title={evidence.label+' · '+evidence.raw} className="mt-1 flex w-full items-center gap-2 rounded p-1 text-left hover:bg-blue-50">
+                  {record.thumbnailDataUrl&&<img className="h-8 w-12 shrink-0 rounded border border-slate-200 object-contain" src={record.thumbnailDataUrl} alt=""/>}
+                  <span className="min-w-0"><span className="block truncate text-blue-700">{record.extraction.title_block.part_name||record.fileName}</span>
+                    <span className="block truncate">{channels.join(' · ')} · {evidence.label}</span></span>
+                </button>;
+              })}
+            </details>}
+            {m.result?.warnings.map(w=><p key={w} className="mb-1 text-xs text-amber-700">{w}</p>)}
+            {m.role === 'user' ? userBubble(m.text) : <Answer text={m.text} citation={(part,key)=>citation(part,key,m.result)} />}
           </div>)}
           {question && userBubble(question)}
           {sending && <div role="status" className="flex items-center gap-2 text-xs text-slate-500">
@@ -189,11 +222,14 @@ export function AiChatPanel(props: Props) {
   );
 }
 
+const toolNames: Record<string,string> = { search_structured:'条件筛选',search_fulltext:'关键词',search_semantic:'文本向量',
+  search_visual:'整图检索',query_bom:'装配关系',aggregate:'汇总',get_evidence:'证据核对',rerank:'重排',refine:'补充检索' };
+
 // Render only the supported formatting and citations, never HTML from a model.
 function Answer({ text, citation }: { text: string; citation: (part: string, key: number) => ReactNode }) {
   function inline(line: string): ReactNode {
-    return line.split(/(\[(?:图号|文件)[:：][^\]]+\]|\*\*[^*]+\*\*)/g).map((part, i) => {
-      if (/^\[(?:图号|文件)[:：].+\]$/.test(part)) return citation(part, i);
+    return line.split(/(\[(?:图号|文件|证据)[:：][^\]]+\]|\*\*[^*]+\*\*)/g).map((part, i) => {
+      if (/^\[(?:图号|文件|证据)[:：].+\]$/.test(part)) return citation(part, i);
       if (part.startsWith('**') && part.endsWith('**')) return <strong key={i}>{inline(part.slice(2, -2))}</strong>;
       return part;
     });

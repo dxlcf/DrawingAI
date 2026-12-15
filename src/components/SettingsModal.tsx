@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { X, Eye, EyeOff, ScanEye, Radar, SlidersHorizontal, Check, Loader2 } from 'lucide-react';
+import { X, Eye, EyeOff, ScanEye, Radar, SlidersHorizontal, Check, Loader2, Database } from 'lucide-react';
+import type { SearchModels } from '../types/search';
+import { searchApi } from '../lib/searchClient';
 import { MAX_CONCURRENCY, validConcurrency } from '../lib/parseQueue';
 import type { AppSettings } from '../types/drawing';
 
@@ -47,6 +49,14 @@ const SettingsForm: React.FC<SettingsModalProps> = ({
   const [apiKey, setApiKey] = useState(settings.llm.apiKey);
   const [modelName, setModelName] = useState(settings.llm.modelName);
   const [showKey, setShowKey] = useState(false);
+  const [search, setSearch] = useState<SearchModels>();
+  const [health, setHealth] = useState<{online:boolean; configured:boolean;models:SearchModels}>();
+  const [tab, setTab] = useState(0);
+  useEffect(()=>{
+    if(tab!==2||health) return;
+    searchApi<{online:boolean; configured:boolean;models:SearchModels}>('','search/health')
+      .then(data=>{setHealth(data);setSearch(data.models);}).catch(e=>setConfigError(e.message));
+  },[tab,health]);
 
   const handleSave = async () => {
     if (!validConcurrency(Number(limit))) {
@@ -55,6 +65,8 @@ const SettingsForm: React.FC<SettingsModalProps> = ({
     }
     setApplying(true);
     try {
+      if(search && JSON.stringify(search)!==JSON.stringify(health?.models))
+        await searchApi('','search/models',search,undefined,'PUT');
       if (Number(limit) !== concurrency) await onConcurrencyChange(Number(limit));
       onSaveSettings({
         llm: { provider, baseUrl: baseUrl.trim(), apiKey: apiKey.trim(), modelName: modelName.trim() },
@@ -73,7 +85,6 @@ const SettingsForm: React.FC<SettingsModalProps> = ({
     el.showModal();
     return () => el.close();
   }, []);
-  const [advanced, setAdvanced] = useState(false);
   const [models, setModels] = useState<Model[]>([]);
   const [busy, setBusy] = useState('');
   const [notice, setNotice] = useState({ ok: true, message: '' });
@@ -137,17 +148,17 @@ const SettingsForm: React.FC<SettingsModalProps> = ({
               <X size={18} />
             </button>
           </div>
-          <nav className="flex gap-7 mt-2">
-            {['视觉模型', '解析任务'].map((label, i) => {
-              const Icon = i ? SlidersHorizontal : ScanEye;
+          <nav className="flex gap-3 sm:gap-7 mt-2">
+            {['视觉模型', '解析任务', '检索模型'].map((label, i) => {
+              const Icon = [ScanEye, SlidersHorizontal, Database][i];
               return (
                 <button
                   key={label}
-                  aria-pressed={advanced === !!i}
-                  onClick={() => setAdvanced(!!i)}
+                  aria-pressed={tab === i}
+                  onClick={() => {setTab(i);resetNotice();setConfigError('');}}
                   className={
                     'flex items-center gap-2 py-3 border-b-2 font-medium ' +
-                    (advanced === !!i
+                    (tab === i
                       ? 'border-blue-600 text-blue-700'
                       : 'border-transparent text-slate-500')
                   }
@@ -160,7 +171,27 @@ const SettingsForm: React.FC<SettingsModalProps> = ({
           </nav>
         </header>
         <div className="overflow-y-auto p-6 space-y-5">
-          {!advanced ? (
+          {tab===2 ? <div className="space-y-4">
+            {search && health ? <>
+              <div className="rounded-lg bg-slate-50 p-3 text-xs leading-6">
+                <p className="font-semibold">Qdrant · {health.online?'已连接':'未连接'}　服务端模型 · {health.configured?'已配置':'缺少地址或密钥'}</p>
+                <p className="text-slate-600">所有项目共用服务端模型地址和密钥。更换嵌入模型会更新已启用项目的向量，可能产生费用。</p>
+              </div>
+              {(['text','image','rerank'] as const).map(key=><label key={key} className="block space-y-1 text-xs font-medium">
+                <span>{{text:'文本嵌入 · 2560 维', image:'整图嵌入 · 2048 维',rerank:'多模态重排 · 留空关闭'}[key]}</span>
+                <input className={field} value={search[key]} onChange={e=>{setSearch({...search,[key]:e.target.value.trim()});resetNotice();}}/>
+              </label>)}
+              <button className={button} disabled={!!busy} onClick={async()=>{
+                setBusy('search');resetNotice();
+                try {
+                  await searchApi('','search/models/test',search);
+                  setNotice({ok:true,message:'文字和整图嵌入正常'+(search.rerank?'，重排正常':'')});
+                } catch(e) {setNotice({ok:false,message:e instanceof Error?e.message:'检测失败'});}
+                finally { setBusy(''); }
+              }}>{busy==='search'?'检测中…':'测试检索能力'}</button>
+              <p role="status" className={notice.ok?'text-teal-700':'text-red-600'}>{notice.message}</p>
+            </> : !configError && '正在读取服务状态…'}
+          </div> : tab===0 ? (
             <>
               <div className="flex items-center justify-between gap-3">
                 <span className="font-semibold">OpenAI 兼容接口</span>
