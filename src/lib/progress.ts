@@ -85,6 +85,8 @@ export function resultSummary(data: DrawingExtractionResult): Pick<StepEvent, 'd
       ['图名', title.part_name],
       ['图号', title.part_number],
       ['图幅', title.sheet_size],
+      ...(title.projection_method ? [['投影法', title.projection_method] as [string, string]] : []),
+      ...(title.general_tolerance ? [['一般公差', title.general_tolerance] as [string, string]] : []),
       ['附表', data.other_tables.map((t) => t.table_name).join('、')],
       ['独立说明', data.standalone_texts.length + ' 条'],
     ],

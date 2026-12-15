@@ -5,6 +5,7 @@ import { Progress } from './progress.ts';
 import { bomQuantity, engineeringText, numericField } from '../src/lib/engineeringNumbers.ts';
 import { dimensionText } from './dimensionText.ts';
 import { checkDrawing } from './drawingChecks.ts';
+import { declarationRules, mergeTitleDeclarations } from './titleDeclarations.ts';
 import { imageGeometry } from './prepare.ts';
 import { alignDrawing } from '../src/lib/alignDrawing.ts';
 import { type PageGeometry, validBox } from '../src/lib/pageGeometry.ts';
@@ -41,7 +42,13 @@ const OPENAI_JSON_STRUCTURE_GUIDE = `
     "version": "版本号",
     "scale": "比例",
     "designer": "设计者",
-    "sheet_size": "图幅如A3"
+    "sheet_size": "图幅如A3",
+    "projection_method": "投影法原文",
+    "general_tolerance": "一般公差原文"
+  },
+  "title_field_boxes": {
+    "projection_method": [ymin, xmin, ymax, xmax],
+    "general_tolerance": [ymin, xmin, ymax, xmax]
   },
   "bom_items": [
     {
@@ -67,8 +74,8 @@ const OPENAI_JSON_STRUCTURE_GUIDE = `
   "technical_requirements": ["1. 技术要求全文..."],
   "standalone_texts": [
     {
-      "text": "仅限与具体视图无关的图框外说明、通用附注、标准声明",
-      "type": "通用附注|图框标注|标准声明|图签说明",
+      "text": "图签、表格和视图以外的独立说明原文",
+      "type": "通用附注|图框标注|标准声明|用途|订单号",
       "box_2d": [ymin, xmin, ymax, xmax]
     }
   ],
@@ -142,6 +149,12 @@ function normalizeRegionType(
 
 export function normalizeExtraction(parsed: Record<string, unknown>): DrawingExtractionResult {
   const tb = (parsed?.title_block as Record<string, unknown>) || {};
+  const boxes = parsed.title_field_boxes as Record<string, unknown> | undefined;
+  const title_field_boxes: DrawingExtractionResult['title_field_boxes'] = {};
+  for (const key of ['projection_method', 'general_tolerance'] as const) {
+    const box = normalizeBox2d(boxes?.[key]);
+    if (tb[key] && validBox(box)) title_field_boxes[key] = box;
+  }
   const fl = (parsed?.flags as Record<string, unknown>) || {};
   const rawDrawingCategory = Array.isArray(fl.drawing_category)
     ? fl.drawing_category
@@ -166,7 +179,10 @@ export function normalizeExtraction(parsed: Record<string, unknown>): DrawingExt
       scale: String(tb.scale ?? ''),
       designer: String(tb.designer ?? ''),
       sheet_size: String(tb.sheet_size ?? ''),
+      projection_method: String(tb.projection_method ?? ''),
+      general_tolerance: String(tb.general_tolerance ?? ''),
     },
+    ...(Object.keys(title_field_boxes).length ? { title_field_boxes } : {}),
     bom_items: Array.isArray(parsed?.bom_items)
       ? parsed.bom_items.map((item: Record<string, unknown>, idx: number) => ({
           id: `bom-${Date.now()}-${idx}`,
@@ -264,11 +280,11 @@ export const baseSystemInstruction = `你是资深跨专业工业工程图纸（
    - 标注框只包住对应的文字、前缀符号和上下公差，勿框尺寸线、箭头或零件。对竖排、斜排和倒置标注，取实际文字四角的外接框。以整页左上为原点，按 [上,左,下,右] 分别除以页高、页宽、页高、页宽，再乘1000，勿交换横纵坐标。
    - 逐视图核对每个数值及其位置。相同数值在不同位置应分别提取，尺寸中的小数逗号表示小数点，value 和 numeric_value 均用小数点，value 保留原有小数位（如 158,50 写为 158.50）。保留正负号、直径、半径、角度及配合代号。禁止把件数当作直径。几何轮廓、推测的尺寸或角度含义不可充当图面文字，无法确认对象时用中性名称并降低置信度。
    - confidence 客观评估识别清晰度（清晰 0.90-0.99，轻微模糊或遮挡 0.55-0.74）。
-2. 【标题栏 title_block】：准确读取图号、名称、材料、版本、比例、设计者、图幅；未标注字段填空字符串 ""。
+2. 【标题栏 title_block】：准确读取图号、名称、材料、版本、比例、设计者、图幅、投影法和一般公差；未标注字段填空字符串 ""。title_field_boxes 仅框投影法和一般公差的字段值，无法定位时省略对应框。
 3. 【明细栏 bom_items】：逐行提取明细栏 / 物料清单；无明细栏则返回 []。单重填 unit_weight，原表有总重则在 notes 中注明“总重：数值及单位”，不得推算。所有工程数值（包括重量、数量、附表和技术说明）的小数逗号统一写成小数点，保留小数位。代号、列表和非小数分隔符照录。
 4. 【其他工程表格 other_tables】：工业图纸往往除标题栏和 BOM 外还包含重要附表（例如：设计数据表、管口表、技术特性表、焊接参数表、齿轮/花键参数表、电气端子接线表、修订变更表等）。请务必完整识别并按 table_name、table_type、headers、rows 与 box_2d 结构化提取每一张附表！若无其他表格则返回 []。
 5. 【技术要求 technical_requirements】：逐条提取技术要求区编号条款全文。
-6. 【独立说明 standalone_texts】：仅提取与具体视图无关的图面全局文字（如图框外围说明、第一角画法/制图标准声明、通用附注等）；投影法声明使用“标准声明”，照录原文，框住字段值，不加括号解释，不跨入徽标列。与视图关联的标题和引线文字必须放入 semantic_dimensions。
+6. 【独立说明 standalone_texts】：${declarationRules} 与视图关联的标题和引线文字必须放入 semantic_dimensions。
 7. 【AI标签 flags】：
    - drawing_category：准确标注图纸类型与专业分类（不限于机械零件，可为：零件图、装配图、设备总图、化工压力容器图、电气原理图、接线图、P&ID工艺流程图、钣金图、轴类零件等）。
    - material_tags：材料、介质或核心电气/工艺规格标签。
@@ -348,7 +364,7 @@ export async function analyzeBaseline(
       const raw = extractJsonObject(rawText);
       const data = checkDrawing(normalizeExtraction(raw));
       const refs = Array.isArray(raw.semantic_dimensions) ? raw.semantic_dimensions.map(d => d?.pdf_ref) : [];
-      return geometry ? alignDrawing(data, geometry, { pdfRefs: refs }) : data;
+      return mergeTitleDeclarations(geometry ? alignDrawing(data, geometry, { pdfRefs: refs }) : data, geometry);
     },
     resultSummary
   );

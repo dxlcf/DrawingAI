@@ -2,11 +2,14 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { auditDrawing, evaluateAudit } from '../server/drawingAudit.ts';
+import { analyzeBaseline } from '../server/extraction.ts';
+import { mergeTitleDeclarations } from '../server/titleDeclarations.ts';
+import type { PageGeometry } from '../src/lib/pageGeometry.ts';
 import { assemble } from '../server/agent.ts';
 import { drawingNumber, numberedBlock, designRows } from '../server/cadEvidence.ts';
 import type { CadPage } from '../server/dwg.ts';
 import { Progress } from '../server/progress.ts';
-import { createEmptyExtraction, type DrawingRecord } from '../src/types/drawing.ts';
+import { createEmptyExtraction, type DrawingRecord, type LayoutRegion } from '../src/types/drawing.ts';
 import { drawingStatus } from '../src/lib/drawingLibrary.ts';
 import { mergeOutput } from '../src/lib/parseQueue.ts';
 import { finishTrace, newTrace } from '../src/lib/progress.ts';
@@ -231,6 +234,118 @@ function replies(t: TestContext, ...outputs: unknown[]) {
   });
   return requests;
 }
+
+const logo: LayoutRegion = { id: 'logo', region_type: '独立说明区', label: '企业徽标', box_2d: [810, 400, 940, 510] };
+const titleGrid: LayoutRegion = { id: 'grid', region_type: '标题栏', label: '标题栏', box_2d: [750, 520, 980, 985] };
+const fields: PageGeometry = { blocks: [], texts: [
+  { text: '投影法', box: [790, 530, 810, 570] },
+  { text: '第三角法', box: [812, 530, 840, 595] },
+  { text: '一般公差', box: [850, 530, 870, 585] },
+  { text: 'ISO 2768-m', box: [872, 530, 900, 640] },
+] };
+function withDeclarations() {
+  const data = sample();
+  data.layout_regions = [logo, titleGrid];
+  data.standalone_texts = [1, 3].map(i => ({
+    id: 'n' + i, type: '标准声明', text: fields.texts[i].text, box_2d: fields.texts[i].box,
+  }));
+  return data;
+}
+
+test('仅徽标无需文字，真实说明区、数量原文、模型疑点和不明计数仍须审核', () => {
+  const data = sample();
+  data.layout_regions = [logo, { ...logo, label: '独立标识' }];
+  assert.equal(evaluateAudit(data, null, report).status, 'passed');
+  assert.equal(evaluateAudit(data, null, { ...report, standalone: suspected }).status, 'needs_review');
+  assert.equal(evaluateAudit(data, null, { ...report, counts: { ...report.counts, standalone: null } }).status, 'needs_review');
+  const missing = evaluateAudit(data, null, report, { blocks: [], texts: [{ text: '共2套', box: [12, 20, 40, 60] }] });
+  assert.match(missing.issues[0].message, /共2套/);
+  data.layout_regions.push({ ...logo, label: '企业标识及用途说明' });
+  assert.match(evaluateAudit(data, null, report).issues[0].message, /没有提取到文字/);
+});
+
+test('整页提取时按图签栏名和唯一原文归位或补齐，初审使用修正后的计数，保留图签外同文', async t => {
+  const original = withDeclarations();
+  const outside = { ...original.standalone_texts[1], id: 'outside', box_2d: [20, 30, 50, 160] as const };
+  const geometry: PageGeometry = { blocks: [], texts: [...fields.texts, { text: outside.text, box: [...outside.box_2d] }] };
+  const requests = replies(t, { ...original, standalone_texts: [...original.standalone_texts, outside] },
+    { ...report, counts: { ...report.counts, standalone: 1 } }, { ...original, standalone_texts: [] }, report);
+  for (const count of [1, 0]) {
+    const data = await analyzeBaseline({ imageDataUrl: image, geometry }, model);
+    assert.equal(data.title_block.projection_method, '第三角法');
+    assert.equal(data.title_block.general_tolerance, 'ISO 2768-m');
+    assert.deepEqual(data.title_field_boxes, { projection_method: fields.texts[1].box, general_tolerance: fields.texts[3].box });
+    assert.equal(data.standalone_texts.length, count);
+    if (count) assert.deepEqual(data.standalone_texts[0].box_2d, outside.box_2d);
+    assert.equal((await auditDrawing(data, image, model, new Progress(), null, geometry)).status, 'passed');
+  }
+  assert.equal(requests.length, 4);
+  assert.deepEqual(JSON.parse(requests[1].text).candidate.standalone, ['ISO 2768-m']);
+  assert.deepEqual(JSON.parse(requests[3].text).candidate.standalone, []);
+  assert.equal(JSON.parse(requests[3].text).candidate.title.projection_method, '第三角法');
+});
+
+test('图签冲突、原文位置不唯一或框内文字被换成徽标时，保留疑点和原说明', () => {
+  const data = withDeclarations();
+  data.title_block.projection_method = '第一角法';
+  data.standalone_texts[1].text = 'SAMPLE LOGO';
+  mergeTitleDeclarations(data, fields);
+  assert.equal(data.title_block.projection_method, '第一角法');
+  assert.equal(data.standalone_texts.length, 2);
+  const verdict = evaluateAudit(data, null, { ...report, counts: { ...report.counts, standalone: 2 } }, fields);
+  assert.ok(verdict.issues.some(i => i.section === 'title' && i.message.includes('第三角法')));
+  assert.ok(verdict.issues.some(i => i.section === 'standalone' && i.message.includes('SAMPLE LOGO')));
+  const duplicate = withDeclarations();
+  mergeTitleDeclarations(duplicate, { blocks: [], texts: [...fields.texts, { text: '第三角法', box: [815, 700, 840, 760] }] });
+  assert.equal(duplicate.title_block.projection_method, '');
+  assert.equal(duplicate.standalone_texts[0].text, '第三角法');
+});
+
+test('扫描图允许有证据的图签归类，整页复读或摘录不符则原子回滚，不移动其他文字', async t => {
+  const extra = { id: 'order', type: '订单号', text: '订单号 A', box_2d: [50, 100, 80, 300] as [number, number, number, number] };
+  const first = { ...report, counts: { ...report.counts, standalone: 1 }, standalone: suspected };
+  const action = { actions: [{ section: 'standalone', action: 'reclassify', quote: '投影法 第三角法 一般公差 ISO 2768-m' }] };
+  const final = { ...first, standalone: ok, readback: ['第三角法', 'ISO 2768-m'] };
+  const requests = replies(t, first, action, final, first, action, { ...final, readback: ['第一角法', 'ISO 2768-m'] },
+    { actions: [{ section: 'title', action: 'uncertain' }] },
+    first, { actions: [{ ...action.actions[0], quote: '投影法 第三角法' }] });
+  for (const expected of ['passed', 'needs_review', 'needs_review']) {
+    const data = withDeclarations();
+    data.standalone_texts.splice(1, 0, extra);
+    const before = structuredClone(data);
+    const audit = await auditDrawing(data, image, model, new Progress(), null);
+    assert.equal(audit.status, expected);
+    if (expected === 'passed') {
+      assert.deepEqual(data.standalone_texts, [extra]);
+      assert.equal(data.title_block.projection_method, '第三角法');
+      assert.equal(data.title_block.general_tolerance, 'ISO 2768-m');
+      assert.deepEqual(data.title_field_boxes?.projection_method, fields.texts[1].box);
+      assert.equal(audit.rounds?.[0].edits.length, 2);
+    } else assert.deepEqual(data, before);
+  }
+  assert.deepEqual(JSON.parse(requests[1].text).regions[0].moves.map((m: { index: number }) => m.index), [0, 2]);
+  assert.deepEqual(JSON.parse(requests[2].text).targets, [{ path: 'title.projection_method' }, { path: 'title.general_tolerance' }]);
+  assert.equal(requests.length, 9);
+});
+
+test('不得用徽标或其他区域的文字替换框外原文，即使模型提出了替换', async t => {
+  const data = sample();
+  data.layout_regions = [logo];
+  data.standalone_texts = [{ id: 'order', type: '订单号', text: '订单号 A', box_2d: [50, 100, 80, 300] }];
+  const before = structuredClone(data);
+  const action = { actions: [{ section: 'standalone', action: 'correct',
+    edits: [{ path: 'standalone.0', before: '订单号 A', after: 'SAMPLE', quote: 'SAMPLE' }] }] };
+  const initial = { ...report, standalone: suspected };
+  const requests = replies(t, initial, { standalone: logo.box_2d }, action,
+    { ...initial, regions: { standalone: [300, 400, 450, 550] } }, action);
+  for (const reason of [/徽标/, /取证范围/]) {
+    const audit = await auditDrawing(data, image, model, new Progress(), null);
+    assert.equal(audit.status, 'needs_review');
+    assert.match(audit.rounds![0].outcome, reason);
+    assert.deepEqual(data, before);
+  }
+  assert.equal(requests.length, 5);
+});
 
 test('图号疑点只裁局部、过滤框外文字，复验后写回并累计三次调用用量', async (t) => {
   const requests = replies(t, flag, correction, verified);

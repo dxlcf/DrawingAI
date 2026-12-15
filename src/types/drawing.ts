@@ -17,6 +17,8 @@ export interface TitleBlock {
   scale: string;
   designer: string;
   sheet_size: string;
+  projection_method?: string;
+  general_tolerance?: string;
 }
 
 export interface BomItem {
@@ -97,6 +99,7 @@ export interface DrawingExtractionResult {
   positioningVersion?: number;
   layout_regions: LayoutRegion[]; // 版面解析：图面宏观功能分区
   title_block: TitleBlock;
+  title_field_boxes?: Partial<Record<keyof TitleBlock, Box2D>>;
   bom_items: BomItem[];
   other_tables: OtherTable[];
   technical_requirements: string[];
@@ -186,6 +189,8 @@ export function createEmptyExtraction(): DrawingExtractionResult {
       scale: '',
       designer: '',
       sheet_size: '',
+      projection_method: '',
+      general_tolerance: '',
     },
     bom_items: [],
     other_tables: [],

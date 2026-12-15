@@ -9,6 +9,8 @@ import {
   Crosshair,
 } from 'lucide-react';
 import type {
+  AuditSection,
+  DrawingAudit,
   DimensionCategory,
   DrawingExtractionResult,
   OtherTable,
@@ -26,6 +28,7 @@ export type InspectorSectionId =
 
 interface ExtractionEditorProps {
   extraction: DrawingExtractionResult;
+  reviewIssues?: DrawingAudit['issues'];
   onChange: (next: DrawingExtractionResult) => void;
   selectedId: string | null;
   onSelectId: (id: string | null) => void;
@@ -65,6 +68,8 @@ export const TITLE_FIELDS: Array<{
   { key: 'scale', label: '比例', mono: true },
   { key: 'sheet_size', label: '图幅', mono: true },
   { key: 'designer', label: '设计者', mono: false },
+  { key: 'projection_method', label: '投影法', mono: false },
+  { key: 'general_tolerance', label: '一般公差', mono: true },
 ];
 
 function extractNumericFromValue(val: string, category: DimensionCategory): number | null {
@@ -76,12 +81,29 @@ function extractNumericFromValue(val: string, category: DimensionCategory): numb
 
 export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
   extraction,
+  reviewIssues,
   onChange,
   selectedId,
   onSelectId,
   onHoverId,
   scrollRequest,
 }) => {
+  const needsReview = (section: AuditSection) =>
+    reviewIssues?.some((issue) => issue.section === section);
+
+  const sectionClass = (section: AuditSection) =>
+    `scroll-mt-9 px-3.5 py-3 ${needsReview(section) ? 'bg-amber-50 ring-1 ring-inset ring-amber-200' : ''}`;
+
+  const sectionHeading = (section: AuditSection, label: string) => {
+    const review = needsReview(section);
+    return (
+      <h3 className={`flex items-center gap-1.5 text-[11px] font-semibold ${review ? 'text-amber-800' : 'text-slate-500'}`}>
+        {label}
+        {review && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px]">待复核</span>}
+      </h3>
+    );
+  };
+
   const sectionRefs = useRef<Record<InspectorSectionId, HTMLElement | null>>({
     title: null,
     dimensions: null,
@@ -370,9 +392,9 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
               ref={(el) => {
                 sectionRefs.current.title = el;
               }}
-              className="px-3.5 py-3"
+              className={sectionClass('title')}
             >
-              <h3 className="text-[11px] font-semibold text-slate-500 mb-2">标题栏</h3>
+              <div className="mb-2">{sectionHeading('title', '标题栏')}</div>
               <div className="border border-slate-200 rounded-md divide-y divide-slate-100 overflow-hidden">
                 {TITLE_FIELDS.map((f) => {
                   const rowId = `title:${f.key}`;
@@ -392,7 +414,7 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
                       </span>
                       <input
                         type="text"
-                        value={extraction.title_block[f.key]}
+                        value={extraction.title_block[f.key] ?? ''}
                         onFocus={() => onSelectId(rowId)}
                         onChange={(e) => updateTitleField(f.key, e.target.value)}
                         className={`flex-1 min-w-0 px-2.5 py-1.5 text-slate-900 bg-transparent focus:bg-white focus:outline-none ${
@@ -572,11 +594,11 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
               ref={(el) => {
                 sectionRefs.current.bom = el;
               }}
-              className="px-3.5 py-3"
+              className={sectionClass('bom')}
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
-                  <h3 className="text-[11px] font-semibold text-slate-500">明细栏 / BOM</h3>
+                  {sectionHeading('bom', '明细栏 / BOM')}
                   <span className="text-[11px] font-mono tabular-nums text-slate-400">
                     {extraction.bom_items.length}
                   </span>
@@ -721,11 +743,11 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
               ref={(el) => {
                 sectionRefs.current.tables = el;
               }}
-              className="px-3.5 py-3"
+              className={sectionClass('tables')}
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
-                  <h3 className="text-[11px] font-semibold text-slate-500">工程附表</h3>
+                  {sectionHeading('tables', '工程附表')}
                   <span className="text-[11px] font-mono tabular-nums text-slate-400">
                     {extraction.other_tables.length}
                   </span>
@@ -945,11 +967,11 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
               ref={(el) => {
                 sectionRefs.current.tech = el;
               }}
-              className="px-3.5 py-3"
+              className={sectionClass('tech')}
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
-                  <h3 className="text-[11px] font-semibold text-slate-500">技术要求</h3>
+                  {sectionHeading('tech', '技术要求')}
                   <span className="text-[11px] font-mono tabular-nums text-slate-400">
                     {extraction.technical_requirements.length}
                   </span>
@@ -1017,11 +1039,11 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
               ref={(el) => {
                 sectionRefs.current.standalone = el;
               }}
-              className="px-3.5 py-3"
+              className={sectionClass('standalone')}
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
-                  <h3 className="text-[11px] font-semibold text-slate-500">独立说明</h3>
+                  {sectionHeading('standalone', '独立说明')}
                   <span className="text-[11px] font-mono tabular-nums text-slate-400">
                     {extraction.standalone_texts.length}
                   </span>

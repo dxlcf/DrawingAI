@@ -56,18 +56,20 @@ function resolveHighlightById(
   const ex = record.extraction;
   const regions = ex.layout_regions || [];
 
-  // 1. Title Block field -> locate 标题栏 region
+  // 1. Prefer the printed field value, falling back to the full title region.
   if (id.startsWith('title:')) {
     const fieldKey = id.slice('title:'.length) as keyof DrawingExtractionResult['title_block'];
     const fieldMeta = TITLE_FIELDS.find((f) => f.key === fieldKey);
     const titleRegion = regions.find((r) => r.region_type === '标题栏' && isValidBox(r.box_2d));
-    if (!titleRegion) return null;
+    const fieldBox = ex.title_field_boxes?.[fieldKey];
+    const box = isValidBox(fieldBox) ? fieldBox : titleRegion?.box_2d;
+    if (!box) return null;
     return {
-      kind: 'title_field',
+      kind: box === fieldBox ? 'text' : 'title_field',
       id,
       label: fieldMeta ? `标题栏 · ${fieldMeta.label}` : '标题栏',
       value: ex.title_block[fieldKey] || '-',
-      box_2d: titleRegion.box_2d,
+      box_2d: box,
       regionType: '标题栏',
       parentRegion: titleRegion,
     };
@@ -280,7 +282,7 @@ export function DrawingParsingView({ drawings, session, onManage, settings, onOp
     if (kind === 'dimension') {
       requestScrollTo('dimensions');
     } else if (kind === 'text') {
-      requestScrollTo('standalone');
+      requestScrollTo(id.startsWith('title:') ? 'title' : 'standalone');
     } else if (kind === 'table') {
       requestScrollTo('tables');
     } else if (kind === 'layout') {
@@ -306,6 +308,7 @@ export function DrawingParsingView({ drawings, session, onManage, settings, onOp
     if (canvasHoverTarget.parentRegion || canvasHoverTarget.kind === 'layout') {
       return canvasHoverTarget;
     }
+    if (canvasHoverTarget.id.startsWith('title:')) return resolveHighlightById(canvasHoverTarget.id, activeRecord);
     const preferred: LayoutRegionType[] | undefined =
       canvasHoverTarget.kind === 'dimension'
         ? ['视图区']
@@ -459,7 +462,14 @@ export function DrawingParsingView({ drawings, session, onManage, settings, onOp
                   layoutRegions={canEdit ? activeRecord.extraction.layout_regions : liveLayout}
                   otherTables={canEdit ? activeRecord.extraction.other_tables : []}
                   dimensions={canEdit ? activeRecord.extraction.semantic_dimensions : []}
-                  standaloneTexts={canEdit ? activeRecord.extraction.standalone_texts : []}
+                  standaloneTexts={canEdit ? [
+                    ...activeRecord.extraction.standalone_texts,
+                    ...TITLE_FIELDS.flatMap(({ key, label }) => {
+                      const text = activeRecord.extraction.title_block[key];
+                      const box_2d = activeRecord.extraction.title_field_boxes?.[key];
+                      return text && isValidBox(box_2d) ? [{ id: 'title:' + key, type: label, text, box_2d }] : [];
+                    }),
+                  ] : []}
                   activeHighlight={canEdit ? resolvedHighlight : null}
                   selectedId={canEdit ? selectedId : null}
                   onSelectBox={handleSelectBoxFromCanvas}
@@ -548,6 +558,7 @@ export function DrawingParsingView({ drawings, session, onManage, settings, onOp
                   <ExtractionEditor
                     key={activeRecord.id}
                     extraction={activeRecord.extraction}
+                    reviewIssues={audit?.status === 'needs_review' ? audit.issues : undefined}
                     onChange={(extraction) => session.edit({ ...activeRecord, extraction })}
                     selectedId={selectedId}
                     onSelectId={setSelectedId}

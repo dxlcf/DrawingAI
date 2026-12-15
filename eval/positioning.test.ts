@@ -111,6 +111,26 @@ test('投影法解释和公差栏名只定位图签内唯一的值，保留原�
   assert.deepEqual(alignDrawing(data, geometry).standalone_texts[0], data.standalone_texts[0]);
 });
 
+test('新图签字段使用原文框作为检索依据，没有定位时回退到标题栏', () => {
+  const grid: Box2D = [715, 550, 965, 980];
+  const method: Box2D = [810, 560, 830, 625];
+  const data = assemble({
+    sheet: 'A3', texts: [], ports: [], bom: [], title: {}, dimensions: [],
+  }, {
+    layout: [['标题栏', '图签', grid]], title: { general_tolerance: 'GB/T 1804-m' }, notes: [], dims: [],
+  }, { blocks: [], texts: [
+    { text: '投影法', box: [790, 560, 806, 615] },
+    { text: '第一角法', box: method },
+  ] });
+  const { evidence, chunks } = projectContent({ fileName: 'b.dwg', extraction: data } as DrawingRecord, 'page', []);
+  const projection = evidence.find(e => e.source === 'title_block.projection_method')!;
+  assert.equal(projection.target, 'title:projection_method');
+  assert.equal(projection.raw, '第一角法');
+  assert.deepEqual(projection.box, method);
+  assert.deepEqual(evidence.find(e => e.target === 'title:general_tolerance')?.box, grid);
+  assert.ok(chunks.some(c => c.refs.includes(projection.id) && c.body.includes('投影法 第一角法')));
+});
+
 test('按预览的裁切和旋转矩阵投影文字四角，去掉重复文字层和页外文字', () => {
   const item = {
     str: 'R32', dir: 'ltr', fontName: 'f', width: 30, height: 10, hasEOL: false,

@@ -94,6 +94,8 @@ Invoke-RestMethod "$api/projects/default/search" -Headers $headers -Method Post 
 
 ## 解析结果的审核字段
 
+新解析结果的 `extraction.title_block` 增加 `projection_method`（投影法）和 `general_tolerance`（一般公差）两个字符串字段，未识别时为空字符串。可选的 `extraction.title_field_boxes` 以相同字段名保存取值位置，坐标为归一化到 0–1000 的 `[上, 左, 下, 右]`。旧结果可缺少这些字段。图签内的这两项不计入 `standalone_texts`。
+
 `POST /api/ai/analyze-drawing` 和共享队列完成后保存的 `record.extraction` 均提供 `extraction.audit`。审核会额外调用视觉模型。队列状态 `done` 仅表示解析成功，`resultStatus` 仍为 `parsed`。
 
 ```json

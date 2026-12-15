@@ -81,10 +81,15 @@ export function projectContent(r: DrawingRecord, pageId: string, cad: Mark[]) {
     scale: '比例',
     sheet_size: '图幅',
     designer: '设计人',
+    projection_method: '投影法',
+    general_tolerance: '一般公差',
   };
   const titles = Object.entries(t)
     .filter(([k, v]) => labels[k] && v)
-    .map(([key, v]) => item('title_block.' + key, 'title:' + key, labels[key], String(v), regionBox('标题栏')));
+    .map(([key, v]) => {
+      const box = e.title_field_boxes?.[key as keyof typeof t];
+      return item('title_block.' + key, 'title:' + key, labels[key], String(v), validBox(box) ? box : regionBox('标题栏'));
+    });
   const flags = e.flags;
   const tags = [
     ...(flags?.drawing_category || []),
@@ -101,7 +106,10 @@ export function projectContent(r: DrawingRecord, pageId: string, cad: Mark[]) {
     'overview',
     'summary',
     '标题栏',
-    [name, t.part_number, t.version, t.material, ...tags, ...regions.map((x) => x.label), flags?.summary],
+    [name, t.part_number, t.version, t.material,
+      t.projection_method ? '投影法 ' + t.projection_method : '',
+      t.general_tolerance ? '一般公差 ' + t.general_tolerance : '',
+      ...tags, ...regions.map((x) => x.label), flags?.summary],
     [...titles, summary]
   );
   chunk(
