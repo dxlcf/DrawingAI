@@ -35,7 +35,7 @@ export function TraceButton({ trace, onOpen }: { trace: ParseTrace; onOpen: () =
     <button
       type="button"
       onClick={onOpen}
-      className="flex items-center gap-2 rounded-md bg-white border border-slate-200 hover:border-blue-300 hover:bg-blue-50/40 text-left px-3 py-2 mb-2 text-xs text-slate-600 cursor-pointer transition-colors"
+      className="flex w-full shrink-0 items-center gap-2 rounded-md bg-white border border-slate-200 hover:border-blue-300 hover:bg-blue-50/40 text-left px-3 py-2 mb-2 text-xs text-slate-600 cursor-pointer transition-colors"
     >
       <CircleCheck className="size-4 text-emerald-600" />
       <span className="font-medium text-slate-800">解析完成</span>
@@ -225,7 +225,7 @@ export function ParseProgress({
   return (
     <section
       aria-label="解析过程"
-      className="flex flex-col flex-1 min-h-0 bg-white border border-slate-200 rounded-lg overflow-hidden"
+      className="flex max-h-[min(60dvh,560px)] flex-col overflow-hidden rounded-lg border border-slate-200 bg-white"
     >
       <div className="px-4 pt-3.5 pb-3 border-b border-slate-100 shrink-0">
         <div className="flex items-center gap-2">

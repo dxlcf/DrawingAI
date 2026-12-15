@@ -6,9 +6,17 @@ export interface BomJob {
   id: string;
   status: 'queued' | 'running' | 'done' | 'stopped' | 'error';
   scope: number;
+  /** Omitted for a project-wide run. Older jobs also lack revision metadata. */
+  parents?: string[];
+  revision?: number;
   total: number;
   completed: number;
   suggested: number;
+  trace?: {
+    summary: string;
+    counts?: { checked: number; linked: number; pending: number };
+    rows: { key?: string; item: string; evidence: string; result?: string }[];
+  };
   message: string;
 }
 

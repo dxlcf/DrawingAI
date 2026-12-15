@@ -57,6 +57,24 @@
   .bom-table tbody tr:hover {
     @apply bg-blue-50/60;
   }
+  @media (width >= 40rem) {
+    /* Keep review actions reachable beside the open assistant, even on deep trees. */
+    .bom-table th:last-child {
+      right: 0;
+      z-index: 11;
+    }
+    .bom-table td:last-child {
+      @apply sticky right-0 border-l border-l-slate-100 bg-white;
+    }
+    .bom-table tbody tr:hover td:last-child {
+      @apply bg-blue-50;
+    }
+    @container (width < 60rem) {
+      .bom-table th, .bom-table td {
+        @apply px-2;
+      }
+    }
+  }
   @media (width < 40rem) {
     .bom-table thead,
     .bom-tree-table td:not(.bom-title, .bom-actions) {

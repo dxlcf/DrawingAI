@@ -319,7 +319,7 @@ export default function App() {
             <>
               <div hidden={activeModule !== 'management'} className="h-full min-h-0">
                 <DrawingManagementView
-                  key={store.id} store={store} settings={settings} onMove={moveDrawings}
+                  key={store.id} store={store} settings={settings} onOpenSettings={() => setSettingsOpen(true)} onMove={moveDrawings}
                   uploading={uploading} setUploading={setUploading}
                   drawings={session.tasks} results={results}
                   session={session} onQueue={openQueue}
@@ -327,7 +327,8 @@ export default function App() {
                 />
               </div>
               <div hidden={activeModule !== 'parsing'} className="h-full min-h-0">
-                <DrawingParsingView key={store.id + resultViewKey} drawings={session.tasks} session={session} onManage={() => navigate('management')} />
+                <DrawingParsingView key={store.id + resultViewKey} drawings={session.tasks} session={session}
+                  settings={settings} onOpenSettings={() => setSettingsOpen(true)} onManage={() => navigate('management')} />
               </div>
               <div hidden={activeModule !== 'search'} className="h-full min-h-0">
                 {(searchVisited || activeModule === 'search') && (

@@ -1,22 +1,23 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle, CheckCircle2, Download, FileScan, FileSpreadsheet, FolderOpen,
-  PanelLeftOpen, RefreshCw, Save, X,
+  ListChecks, MessageSquare, PanelLeftOpen, RefreshCw, Save, X,
 } from 'lucide-react';
 import type {
   Box2D, DrawingExtractionResult, DrawingRecord, HighlightTarget, LayoutRegion, LayoutRegionType,
 } from '../types/drawing';
 import { hasResult } from '../lib/drawingLibrary';
-import { AUTO_RETRY_DELAYS_MS } from '../lib/parseQueue';
 import { useDrawingPage } from '../lib/useDrawingPage';
 import type { ParsingSession } from '../lib/useParsing';
-import { ParseProgress, TraceButton, PreparingDrawing } from './ParseProgress';
+import { TraceButton, PreparingDrawing } from './ParseProgress';
+import { ParsingChat } from './ParsingChat';
+import type { ChatSettings } from './AiChatPanel';
 import { exportDrawingJson, exportSingleBomCsv } from '../lib/exportUtils';
 import { DrawingCanvas } from './DrawingCanvas';
 import { ParseTaskList, QueueProgress } from './ParseTaskList';
 import { ExtractionEditor, TITLE_FIELDS, type InspectorSectionId } from './ExtractionEditor';
 
-interface Props {
+interface Props extends ChatSettings {
   drawings: DrawingRecord[];
   session: ParsingSession;
   onManage: () => void;
@@ -243,14 +244,14 @@ function resolveHighlightById(
   return null;
 }
 
-export function DrawingParsingView({ drawings, session, onManage }: Props) {
+export function DrawingParsingView({ drawings, session, onManage, settings, onOpenSettings }: Props) {
   const { record: activeRecord, liveLayout, running: isAnalyzing, progress, queued } = session;
   const workspaceRowRef = useRef<HTMLDivElement>(null);
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const [pane, setPane] = useState<'editor' | 'chat' | 'trace'>('editor');
   const page = useDrawingPage(activeRecord);
-  const visibleTrace = progress ?? (historyOpen && !queued ? activeRecord?.parseTrace : undefined);
   const lastTrace = page.otherPage ? undefined : activeRecord?.parseTrace;
   const canEdit = !!activeRecord && hasResult(activeRecord) && !page.otherPage && !isAnalyzing && !queued;
+  const showChat = !canEdit || !!progress || pane !== 'editor';
   const blocked = session.busy || session.saving || page.loading;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
@@ -308,9 +309,22 @@ export function DrawingParsingView({ drawings, session, onManage }: Props) {
     setSelectedId(null);
     setHoveredId(null);
     setCanvasHoverTarget(null);
-    setHistoryOpen(false);
     setScrollRequest(null);
   }, [activeRecord?.id, isAnalyzing, page.displayed?.activePage]);
+
+  useEffect(() => {
+    setPane('editor');
+  }, [activeRecord?.id]);
+
+  // Stay in the same conversation when the live trace becomes the saved result.
+  useEffect(() => {
+    if (isAnalyzing || queued) setPane('chat');
+  }, [activeRecord?.id, isAnalyzing, queued?.id]);
+
+  function openResult() {
+    session.closeProgress();
+    setPane('editor');
+  }
 
   const requestScrollTo = (section: InspectorSectionId) => {
     setScrollRequest({ section, nonce: Date.now() });
@@ -321,6 +335,7 @@ export function DrawingParsingView({ drawings, session, onManage }: Props) {
     id: string,
     regionType?: LayoutRegionType
   ) => {
+    if (canEdit && showChat) openResult();
     setSelectedId(id);
     if (kind === 'dimension') {
       requestScrollTo('dimensions');
@@ -374,7 +389,7 @@ export function DrawingParsingView({ drawings, session, onManage }: Props) {
     resolveHighlightById(selectedId, activeRecord);
 
   const start = async () => {
-    if (page.displayed && await session.start(page.displayed)) setHistoryOpen(false);
+    if (page.displayed && await session.start(page.displayed)) setPane('chat');
   };
 
   return (
@@ -414,7 +429,7 @@ export function DrawingParsingView({ drawings, session, onManage }: Props) {
                   activeRecord.extraction.bom_items, activeRecord.extraction.title_block.part_number,
                   activeRecord.extraction.title_block.part_name
                 )}><FileSpreadsheet className="size-3.5" />BOM</button>
-                {!visibleTrace && <button className="action-primary" disabled={blocked} onClick={() => void session.review()}>
+                {!showChat && <button className="action-primary" disabled={blocked} onClick={() => void session.review()}>
                   <Save className="size-3.5" />保存校对
                 </button>}
               </>
@@ -542,53 +557,42 @@ export function DrawingParsingView({ drawings, session, onManage }: Props) {
 
             <div style={{ '--inspector-w': inspectorWidth + 'px' } as React.CSSProperties}
               className={'relative flex h-[70dvh] min-h-[380px] w-full shrink-0 flex-col lg:h-full lg:min-h-0 lg:w-[min(var(--inspector-w),45%)] ' +
-                (queued ? 'max-lg:order-first max-lg:h-44 max-lg:min-h-44' : visibleTrace ? 'max-lg:order-first' : '')}>
-              {visibleTrace ? (
-                <ParseProgress key={visibleTrace.startedAt} trace={visibleTrace} onStop={session.stop}
-                  onClose={() => { setHistoryOpen(false); session.closeProgress(); }}
-                  onRetry={() => session.retry(activeRecord)} />
-              ) : queued ? (
-                <div className="flex h-full flex-col items-center justify-center gap-3 rounded-lg border border-slate-200 bg-white px-6 text-center">
-                  <h2 className="text-sm font-semibold">
-                    {queued.retry ? `等待自动重试 · ${queued.retry.number}/${AUTO_RETRY_DELAYS_MS.length}` : `排队中 · 第 ${queued.queuePosition} 位`}
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    {queued.retry?.seconds ? `上次解析未成功，约 ${queued.retry.seconds} 秒后排队重试。`
-                      : queued.retry ? `排队第 ${queued.queuePosition} 位，轮到时自动重试。` : '前面的任务结束后会自动开始解析。'}
-                  </p>
-                  <button className="action-secondary" onClick={() => session.remove(activeRecord.id)}>
-                    {queued.retry ? '停止自动重试' : '移出队列'}
+                (showChat ? 'max-lg:order-first' : '')}>
+              {canEdit && <div className="mb-2 flex shrink-0 gap-1 rounded-lg border border-slate-200 bg-white p-1 text-xs font-medium">
+                <button className="flex flex-1 items-center justify-center gap-1.5 rounded-md py-2 text-slate-600 hover:bg-slate-50 aria-pressed:bg-blue-50 aria-pressed:text-blue-700"
+                  aria-pressed={!showChat} onClick={openResult}>
+                  <ListChecks className="size-3.5" />校对结果
+                </button>
+                <button className="flex flex-1 items-center justify-center gap-1.5 rounded-md py-2 text-slate-600 hover:bg-slate-50 aria-pressed:bg-blue-50 aria-pressed:text-blue-700"
+                  aria-pressed={showChat} onClick={() => setPane('chat')}>
+                  <MessageSquare className="size-3.5" />AI 问答
+                </button>
+              </div>}
+              <div hidden={!showChat} className="min-h-0 flex-1">
+                <ParsingChat session={session} record={page.displayed ?? activeRecord} otherPage={page.otherPage}
+                  settings={settings} onOpenSettings={onOpenSettings}
+                  trace={page.otherPage || queued ? undefined : progress ?? lastTrace}
+                  expanded={pane === 'trace'} onExpand={() => setPane('trace')} onClose={openResult} />
+              </div>
+              {canEdit && <div hidden={showChat} className="flex min-h-0 flex-1 flex-col">
+                {activeRecord.lastAttempt && (
+                  <button onClick={session.showAttempt} className="mb-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-left text-xs text-amber-800">
+                    上次解析{activeRecord.lastAttempt.status === 'error' ? '失败' : '已停止'}，已保留原结果。点击查看过程
                   </button>
+                )}
+                {lastTrace && <TraceButton trace={lastTrace} onOpen={() => setPane('trace')} />}
+                <div className="min-h-0 flex-1" inert={blocked}>
+                  <ExtractionEditor
+                    key={activeRecord.id}
+                    extraction={activeRecord.extraction}
+                    onChange={(extraction) => session.edit({ ...activeRecord, extraction })}
+                    selectedId={selectedId}
+                    onSelectId={setSelectedId}
+                    onHoverId={setHoveredId}
+                    scrollRequest={scrollRequest}
+                  />
                 </div>
-              ) : canEdit ? (
-                <>
-                  {activeRecord.lastAttempt && (
-                    <button onClick={session.showAttempt} className="mb-2 rounded-md border border-amber-200 bg-amber-50 p-2 text-left text-xs text-amber-800">
-                      上次解析{activeRecord.lastAttempt.status === 'error' ? '失败' : '已停止'}，已保留原结果。点击查看过程
-                    </button>
-                  )}
-                  {lastTrace && <TraceButton trace={lastTrace} onOpen={() => setHistoryOpen(true)} />}
-                  <div className="min-h-0 flex-1" inert={blocked}>
-                    <ExtractionEditor
-                      key={activeRecord.id}
-                      extraction={activeRecord.extraction}
-                      onChange={(extraction) => session.edit({ ...activeRecord, extraction })}
-                      selectedId={selectedId}
-                      onSelectId={setSelectedId}
-                      onHoverId={setHoveredId}
-                      scrollRequest={scrollRequest}
-                    />
-                  </div>
-                </>
-              ) : (
-                <div className="flex h-full flex-col items-center justify-center gap-3 rounded-lg border border-slate-200 bg-white px-6 text-center">
-                  <h2 className="text-sm font-semibold">{page.otherPage ? '当前页尚未解析' : '待解析'}</h2>
-                  <p className="max-w-64 text-xs leading-6 text-slate-500">
-                    {page.otherPage ? '每份图纸保留一页结果。解析当前页成功后将替换原有结果。'
-                      : '解析完成后，可在这里校对标题栏、物料清单、技术要求和尺寸标注。'}
-                  </p>
-                </div>
-              )}
+              </div>}
             </div>
           </>
         )}

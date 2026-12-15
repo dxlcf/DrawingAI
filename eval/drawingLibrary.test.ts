@@ -5,10 +5,65 @@ import {
 } from '../src/lib/drawingLibrary.ts';
 import { mergeOutput } from '../src/lib/parseQueue.ts';
 import { finishTrace, newTrace } from '../src/lib/progress.ts';
+import { askAssistant, citationMatches, drawingKnowledge, parsingKnowledge } from '../src/lib/chat.ts';
 
 function file(name: string) {
   return new File(['source:' + name], name);
 }
+
+test('问答引用优先使用完整路径，同名文件和同号多版本不误跳到第一张', () => {
+  const sheets = ['甲','乙'].map(dir => {
+    const record = newDrawing([file('支座.dwg')]);
+    record.extraction.title_block.part_number = 'A-001';
+    return { ...record, relativePath: dir + '/支座.dwg' };
+  });
+  assert.deepEqual(citationMatches(sheets, '乙/支座.dwg', true), [sheets[1]]);
+  assert.equal(citationMatches(sheets, '支座.dwg', true).length, 2);
+  assert.equal(citationMatches(sheets, 'a-001', false).length, 2);
+  assert.equal(citationMatches(sheets, '丙/支座.dwg', true).length, 0);
+});
+
+test('解析追问只使用当前页的公开内容，重试和失败不带入旧结果，检索不发送原件和预览', () => {
+  const record = newDrawing([file('A.pdf')]);
+  Object.assign(record, { resultStatus: 'parsed', activePage: 2, pdfBase64: 'raw-data', imageDataUrl: 'raw-data',
+    dwgBase64: 'raw-data', thumbnailDataUrl: 'raw-data', dxfTextContext: 'raw-data' });
+  record.extraction.title_block.part_number = 'P-02';
+  record.extraction.standalone_texts.push({ id:'t', text:'去毛刺', type:'说明', box_2d:[0,0,1,1] });
+  const active = newTrace(record.fileName, 1, ['preview', 'vision']);
+  const [progress] = parsingKnowledge(record, active);
+  assert.equal(progress.page, 1);
+  assert.equal(progress.analysis?.steps[1].name, '图纸全要素识别');
+  for (const trace of [active, finishTrace(active, 'done'), finishTrace(active, 'error', '失败'), newTrace(record.fileName, 2, ['vision'])])
+    assert.doesNotMatch(JSON.stringify(parsingKnowledge(record, trace)), /P-02|去毛刺|raw-data/);
+  const done = finishTrace(newTrace(record.fileName, 2, ['vision']), 'done');
+  const result = JSON.stringify(parsingKnowledge(record, done));
+  assert.match(result, /去毛刺/);
+  assert.match(result, /P-02/);
+  assert.doesNotMatch(result + JSON.stringify(drawingKnowledge(record)), /raw-data|sourceFiles|box_2d/);
+});
+
+test('三个问答入口共用模型配置、最近四轮消息与取消信号，并处理空响应', async t => {
+  const controller = new AbortController();
+  const llm = { provider: 'openai_compatible' as const, modelName: 'test', baseUrl: '', apiKey: '' };
+  const messages = Array.from({ length: 12 }, (_, i) => ({
+    id: String(i), text: String(i), role: i % 2 ? 'model' as const : 'user' as const, timestamp: '',
+  }));
+  for (const mode of ['search', 'bom', 'parsing'] as const) {
+    const mock = t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      assert.equal(url, '/api/ai/rag-chat');
+      assert.equal(init.signal, controller.signal);
+      assert.deepEqual(JSON.parse(String(init.body)), {
+        mode, query: '追问', knowledgeBase: [{ page: 3 }], llmConfig: llm,
+        history: messages.slice(-8).map(({ role, text }) => ({ role, text })),
+      });
+      return Response.json({ answer: '回答' });
+    });
+    assert.equal(await askAssistant(mode, '追问', messages, [{ page: 3 }], llm, controller.signal), '回答');
+    mock.mock.restore();
+  }
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ answer: '   ' }));
+  await assert.rejects(askAssistant('bom', '追问', [], [], llm, controller.signal), /未收到模型回复/);
+});
 
 test('上传只创建待解析记录，保存原始文件，不依赖转换服务和模型', async () => {
   for (const name of ['A.dwg', 'A.DXF', 'A.pdf', 'A.png', 'A.tiff']) {

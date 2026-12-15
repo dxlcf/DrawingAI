@@ -8,6 +8,7 @@ import { projectSheet, reconcile } from '../server/bomRules.ts';
 import { TaskQueue } from '../server/taskQueue.ts';
 import { DrawingStore } from '../server/drawingStore.ts';
 import { bomIssues, expandBom, exportTree, visibleRows } from '../src/lib/bom.ts';
+import { bomKnowledge, buildSummary } from '../src/lib/chat.ts';
 import { createEmptyExtraction, type BomItem, type DrawingRecord } from '../src/types/drawing.ts';
 import type { BomGraph } from '../src/types/bom.ts';
 
@@ -179,7 +180,21 @@ test('独立 BOM 任务只发送选中父图的待确认候选，拒绝越界建
   await add({ ...drawing('盖板','B'),id:'b' });
   await add(drawing('c','C',[item('',1,'盖板')]));
   assert.equal((await submit(['a'])).status,202);
-  assert.equal((await wait()).status,'done');
+  const finished = await wait();
+  assert.equal(finished.status,'done');
+  assert.match(finished.trace!.rows[0].result!, /90% · 同名/);
+  assert.equal(finished.trace!.rows.length, 1);
+  assert.deepEqual(finished.trace?.counts, { checked: 2, linked: 1, pending: 1 });
+  assert.equal(finished.trace?.rows[0].key, graph().links[0].key);
+  assert.equal(finished.revision, graph().revision);
+  assert.match(buildSummary(finished), /已比对 1 项明细，其中 1 项有推荐子图/);
+  const [context] = bomKnowledge(graph(), finished);
+  assert.deepEqual(context.latest_build?.parents, [context.sheets.find(s => s.number === 'A')!.ref]);
+  assert.equal(context.bom_relations[0].candidates?.[0].ai?.reason, '同名');
+  assert.equal(context.bom_relations[0].child, undefined);
+  assert.equal(context.bom_relations[1].child, context.sheets.find(s => s.number === 'B')!.ref);
+  assert.equal(context.project.pending, 2);
+  assert.equal(context.project.recommended, 1);
   assert.equal(calls,1);
   assert.equal(graph().links[0].candidates[0].ai?.reason,'同名');
   assert.equal(graph().links[0].child,undefined);
@@ -207,20 +222,53 @@ test('构建中校对、取消或上游失败均保留已保存关系，过期�
   });
   await submit();
   assert.equal(job().status,'running');
+  assert.match(job().trace!.rows[0].item, /盖板/);
+  assert.ok(job().trace!.rows[0].evidence);
+  assert.equal(job().trace!.rows[0].result, undefined);
+  assert.match(bomKnowledge(graph(), job())[0].latest_build?.in_progress?.[0].item ?? '', /盖板/);
   const choice = { key:graph().links[0].key,mode:'leaf' };
   assert.equal((await call('projects/default/bom/decision',{ revision:graph().revision,choice })).status,204);
   release();
   assert.equal((await wait()).status,'error');
   assert.equal(graph().links[0].status,'leaf');
+  const [updated] = bomKnowledge(graph(), job());
+  assert.ok(updated.latest_build?.historical);
+  assert.equal(updated.latest_build?.in_progress, undefined);
+  assert.equal(updated.bom_relations[0].status, '仅物料');
   assert.equal((await call('projects/default/bom/decision',{ revision:graph().revision,choice:{...choice,mode:'reset'} })).status,204);
   fail = true;
   await submit();
   assert.equal((await call('projects/default/bom/stop',{job:job().id})).status,204);
   assert.equal((await wait()).status,'stopped');
+  assert.equal(bomKnowledge(graph(), job())[0].latest_build?.in_progress, undefined);
   await submit();
   assert.equal((await wait()).status,'error');
   assert.ok(!JSON.stringify(job()).includes('test-only-secret'));
   assert.equal(graph().links[0].status,'review');
+});
+
+test('大批次的构建过程只保留最近 24 项，项目问答仍能追溯所有已保存的推荐和版次', async t => {
+  const { add, graph, submit, wait } = await fixture(t);
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    const input = JSON.parse(JSON.parse(String(init.body)).messages[1].content);
+    const picks = input.map(({ row }: { row: number }) => ({ row, option: 0, confidence: 0.8, reason: '名称匹配' }));
+    return Response.json({ choices: [{ message: { content: JSON.stringify({ picks }) } }] });
+  });
+  await add(drawing('root', 'A', Array.from({ length: 28 }, () => item('B', 1, '盖板'))));
+  await add({ ...drawing('盖板1', 'B', [], '甲'), id: 'cover1' });
+  await add({ ...drawing('盖板2', 'B', [], '乙'), id: 'cover2' });
+  await submit();
+  const result = await wait();
+  assert.equal(result.status, 'done');
+  assert.equal(result.trace?.rows.length, 24);
+  assert.match(result.trace!.rows[0].evidence, /版 甲/);
+  assert.match(result.trace!.rows[0].evidence, /版 乙/);
+  assert.equal(result.completed, 28);
+  const [context] = bomKnowledge(graph(), result);
+  assert.equal(context.project.recommended, 28);
+  assert.equal(context.bom_relations[0].candidates?.[0].ai?.reason, '名称匹配');
+  assert.equal(context.project.linked, 0);
+  assert.equal(context.latest_build?.parents, '整个项目');
 });
 
 test('校对引起的增量更新只改变相关父图，唯一图号及已确认物料不请求模型', async t => {

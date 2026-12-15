@@ -89,7 +89,7 @@ export function BomTable({ rows, mode, sheets, collapsed, toggle, inspect, previ
               {!summary && <td className="text-right font-mono text-slate-500">{row.quantity}</td>}
               <td className="text-right font-mono font-semibold">{row.totalQuantity}</td>
               <td>{row.unitWeight || '—'}</td>
-              <td className="max-w-48 truncate text-slate-500" title={row.notes}>{row.notes || '—'}</td>
+              <td className="max-w-32 truncate text-slate-500 @min-[960px]:max-w-48" title={row.notes}>{row.notes || '—'}</td>
               <td className="bom-actions text-right">
                 <div className="mb-1 font-mono text-[11px] text-slate-600 sm:hidden">
                   {!summary && !root && '单套 ' + row.quantity + ' · '}累计 {row.totalQuantity}

@@ -3,7 +3,8 @@ import {
   ArrowRight, CheckCircle2, Download, Eye, FileScan, Files, FolderOpen, FolderTree, HardDrive,
   Loader2, Search, Trash2, Upload, X,
 } from 'lucide-react';
-import type { AppSettings, DrawingRecord } from '../types/drawing';
+import type { DrawingRecord } from '../types/drawing';
+import type { ChatSettings } from './AiChatPanel';
 import type { Projects } from '../lib/useProjects';
 import {
   acceptedExtensions, groupUploads, hasResult, matchesDrawing, newDrawing, statusLabels, storageError, supportedFile,
@@ -16,9 +17,8 @@ import { BomExplorerView } from './BomExplorerView';
 import { DrawingPreview } from './DrawingPreview';
 import { StatusBadge } from './DrawingStatus';
 
-interface Props {
+interface Props extends ChatSettings {
   store: Projects;
-  settings: AppSettings;
   onMove: (to: string, records: DrawingRecord[]) => Promise<boolean>;
   uploading: boolean;
   setUploading: (value: boolean) => void;
@@ -53,7 +53,7 @@ const dateFormat = new Intl.DateTimeFormat('zh-CN', {
 });
 
 export function DrawingManagementView({ drawings, results, session, onQueue, onSave, onDelete, onOpen,
-  store, settings, onMove, uploading, setUploading }: Props) {
+  store, settings, onOpenSettings, onMove, uploading, setUploading }: Props) {
   const folderInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [tab, setTab] = useState<'files' | 'bom'>('files');
@@ -226,7 +226,8 @@ export function DrawingManagementView({ drawings, results, session, onQueue, onS
 
       {tab === 'bom' ? (
         <div className="min-h-0 flex-1">
-          <BomExplorerView drawings={results} onOpenDrawing={setPreview} store={store} settings={settings} selected={assemblyIds} />
+          <BomExplorerView drawings={results} onOpenDrawing={setPreview} store={store} settings={settings}
+            onOpenSettings={onOpenSettings} selected={assemblyIds} />
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3 sm:p-6">

@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react';
 import {
   Boxes, ChevronRight, ClipboardCheck, FileJson, FileSpreadsheet, FolderTree, GitFork, List,
-  Loader2, Search, ShieldAlert, Sparkles, Square, X,
+  Loader2, MessageSquare, Search, ShieldAlert, Sparkles, Square, X,
 } from 'lucide-react';
-import type { AppSettings, DrawingRecord } from '../types/drawing';
+import type { DrawingRecord } from '../types/drawing';
 import type { BomGraph, BomLink } from '../types/bom';
 import type { Projects } from '../lib/useProjects';
 import { bomIssues, expandBom, exportTree, needsReview, sheetName, visibleRows } from '../lib/bom';
@@ -11,12 +11,14 @@ import { storageError } from '../lib/drawingLibrary';
 import { exportAggregatedBomCsv, exportBomTreeJson, exportMaterialSummary } from '../lib/exportUtils';
 import { BomTable, ReviewTable } from './BomTable';
 import { BomReview } from './BomReview';
+import { ChatSidebar, desktopChat, type ChatSettings } from './AiChatPanel';
+import { BomBuildProgress } from './BomBuildProgress';
+import { bomKnowledge } from '../lib/chat';
 
-interface Props {
+interface Props extends ChatSettings {
   drawings: DrawingRecord[];
   onOpenDrawing: (record: DrawingRecord) => void;
   store: Projects;
-  settings: AppSettings;
   selected: string[];
 }
 
@@ -26,7 +28,8 @@ export function BomExplorerView(props: Props) {
   return <Explorer {...props} graph={props.store.graph} />;
 }
 
-function Explorer({ drawings, onOpenDrawing, store, settings, selected, graph }: Props & {graph: BomGraph}) {
+function Explorer({ drawings, onOpenDrawing, store, settings, onOpenSettings, selected, graph }: Props & {graph: BomGraph}) {
+  const [chatOpen, setChatOpen] = useState(desktopChat);
   const [tab, setTab] = useState<'tree' | 'flat' | 'summary' | 'pending' | 'issues'>('tree');
   const [query, setQuery] = useState('');
   const [reviewFilter, setReviewFilter] = useState<'all' | 'candidates' | 'ai' | 'none'>('all');
@@ -47,6 +50,7 @@ function Explorer({ drawings, onOpenDrawing, store, settings, selected, graph }:
   const visible = useMemo(() => visibleRows(tab === 'summary' ? summary : rows, query, collapsed, tab === 'tree'),
     [tab, rows, summary, query, collapsed]);
   const job = store.current?.job;
+  const stale = !!job && job.revision !== graph.revision;
   const running = job && ['queued','running'].includes(job.status);
   const selectedOnly = !wholeProject && selected.length > 0;
   const parents = selectedOnly ? selected : undefined;
@@ -94,8 +98,17 @@ function Explorer({ drawings, onOpenDrawing, store, settings, selected, graph }:
     finally { setSubmitting(false); }
   }
 
-  return (
-    <div className="flex h-full flex-col gap-4 overflow-auto p-3 text-xs sm:p-5">
+  function stop() {
+    if (job) void run(() => store.stop(job.id));
+  }
+  function showReview(filter: 'all' | 'ai') {
+    setTab('pending');
+    setReviewFilter(filter);
+    setQuery('');
+    if (!desktopChat()) setChatOpen(false);
+  }
+  const workspace = (
+    <div className="flex min-w-0 flex-1 flex-col gap-4 overflow-auto">
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <div className="hidden size-10 items-center justify-center rounded-lg border border-blue-200 bg-blue-50 text-blue-700 sm:flex">
@@ -117,29 +130,23 @@ function Explorer({ drawings, onOpenDrawing, store, settings, selected, graph }:
             <option value="selected">已选 {selected.length} 张装配图</option>
             <option value="project">整个项目</option>
           </select>}
-          {running ? <button className="action-secondary" disabled={submitting} onClick={() => void run(() => store.stop(job.id))}>
+          {!chatOpen && <button className="action-secondary" onClick={() => setChatOpen(true)}>
+            {running ? <Loader2 className="size-4 animate-spin" /> : <MessageSquare className="size-4" />}
+            {running ? '查看构建进度' : 'AI 问答'}
+          </button>}
+          {running ? !chatOpen && <button className="action-secondary" disabled={submitting} onClick={stop}>
             <Square className="size-3" />停止构建
           </button> : <button className="action-primary" disabled={submitting || !assemblies.length || !!store.error}
             title="检查项目内的装配关系，仅对有歧义的候选调用已配置的模型"
-            onClick={() => void run(() => store.build(settings.llm, parents))}>
+            onClick={() => { setChatOpen(true); void run(() => store.build(settings.llm, parents)); }}>
             {submitting ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
             智能构建 BOM
           </button>}
         </div>
       </header>
 
-      {error && <div role="alert" className="flex justify-between rounded-md bg-red-50 p-3 text-red-800">
+      {error && !chatOpen && <div role="alert" className="flex justify-between rounded-md bg-red-50 p-3 text-red-800">
         {error}<button aria-label="关闭提示" onClick={() => setError('')}><X className="size-4" /></button>
-      </div>}
-      {job && <div role="status" className={'flex shrink-0 flex-wrap items-center gap-2 rounded-md border px-3 py-2.5 ' +
-        (job.status === 'error' ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-blue-100 bg-blue-50 text-blue-800')}>
-        {running && <Loader2 className="size-4 animate-spin" />}
-        <span className="font-medium">{running ? '正在构建' : '上次构建'} · {job.scope} 张装配图</span>
-        <span>{job.message}</span>
-        {running && !!job.total && <>
-          <progress max={job.total} value={job.completed} className="h-1.5 w-28 accent-blue-600" />
-          <span className="font-mono">{job.completed} / {job.total}</span>
-        </>}
       </div>}
 
       <section className="flex min-h-[310px] flex-1 flex-col rounded-lg border border-slate-200 bg-white">
@@ -198,7 +205,7 @@ function Explorer({ drawings, onOpenDrawing, store, settings, selected, graph }:
           检查整个项目的重复图号、版本冲突、缺失图纸、失效关联及循环引用。
         </p>}
 
-        <div className="min-h-0 flex-1 overflow-auto">
+        <div className="@container min-h-0 flex-1 overflow-auto">
           {!review && overflow ? <Empty text="装配展开超过 30,000 行，请选择单个总装或子装配查看。" /> :
             !count ? <Empty text={!graph.sheets.length ? '项目中暂无解析结果，请先上传并解析图纸。' :
               tab === 'issues' ? '当前项目未发现装配异常。' : tab === 'pending' ?
@@ -230,6 +237,35 @@ function Explorer({ drawings, onOpenDrawing, store, settings, selected, graph }:
             '保存解析结果后自动匹配。智能构建仅将有歧义的明细和候选信息发送至已配置的模型。'}</span>
         </footer>
       </section>
+    </div>
+  );
+
+  return (
+    <div className="flex h-full min-h-0 gap-4 p-3 text-xs sm:p-4">
+      {workspace}
+      <ChatSidebar key={JSON.stringify([job?.id, graph.sheets.map(s => s.id)])}
+        mode="bom" open={chatOpen} onClose={() => setChatOpen(false)} settings={settings} onOpenSettings={onOpenSettings}
+        scope={`${store.current?.name} · ${assemblies.length} 张装配图 · ${graph.links.length} 项明细`}
+        prompts={[
+          running ? '本次构建进展如何？' : recommendations.length ? '哪些 AI 推荐需要优先核对？' : '哪些明细需要人工确认？',
+          '找出缺图和版本冲突，列出涉及的父图',
+          '按总装汇总末级物料用量',
+        ]}
+        placeholder="询问匹配依据、装配关系或物料用量…"
+        disabledReason={!graph.sheets.length ? '请先解析项目图纸' : undefined}
+        drawings={drawings} onOpenDrawing={onOpenDrawing}
+        onAmbiguous={number => { setTab('tree'); setRootId(''); setQuery(number); if (!desktopChat()) setChatOpen(false); }}
+        getKnowledgeBase={() => bomKnowledge(graph, job)}>
+        {(ask, sending) => <>
+          {error && <div role="alert" className="text-red-700">{error}</div>}
+          {job ? <BomBuildProgress job={job} stale={stale} onInspect={setEditing} onReview={showReview}
+            onAsk={ask} sending={sending} pending={pending.length} recommendations={recommendations.length}
+            stopping={submitting} onStop={stop} />
+            : <p>{assemblies.length
+              ? '可以直接询问项目中的装配关系和用量。点击「智能构建 BOM」后，这里会展示候选依据、比对进度和构建总结。'
+              : '请先解析带明细栏的装配图，再构建 BOM。'}</p>}
+        </>}
+      </ChatSidebar>
       {detail && <BomReview graph={graph} link={detail} onOpen={preview} onSave={store.decide} onClose={() => setEditing('')} />}
     </div>
   );

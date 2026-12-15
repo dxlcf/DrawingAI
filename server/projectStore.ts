@@ -179,7 +179,10 @@ export class ProjectStore {
     if (parents !== undefined && !Array.isArray(parents)) throw new ProjectError('请检查构建范围。');
     const scope = new Set(parents ?? assemblies);
     if (!scope.size || [...scope].some(key => !assemblies.has(key))) throw new ProjectError('请选择本项目中已有明细的装配图。');
-    const job: BomJob = { id: randomUUID(), scope: scope.size, status: 'queued', completed: 0, total: 0, suggested: 0, message: '等待后台执行' };
+    const job: BomJob = {
+      id: randomUUID(), scope: scope.size, parents: parents && [...scope], revision,
+      status: 'queued', completed: 0, total: 0, suggested: 0, message: '等待后台执行',
+    };
     this.saveJob(id, job);
     this.pending.set(id, { project: id, revision, job, config, scope, controller: new AbortController() });
   }
@@ -222,7 +225,7 @@ export class ProjectStore {
       signal.throwIfAborted();
       this.transaction(() => {
         this.persist(graph, links);
-        this.saveJob(project, { ...job, status: 'done', message });
+        this.saveJob(project, { ...job, revision: this.revision(project), status: 'done', message });
       });
     } catch (err) {
       if (this.closed) return;
