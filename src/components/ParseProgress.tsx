@@ -17,7 +17,7 @@ import {
   Workflow,
   X,
 } from 'lucide-react';
-import { stepNames, type ParseStep, type ParseTrace } from '../lib/progress';
+import { parseElapsed, stepNames, type ParseStep, type ParseTrace } from '../lib/progress';
 import { AUTO_RETRY_DELAYS_MS } from '../lib/parseQueue';
 
 function duration(ms: number) {
@@ -40,7 +40,7 @@ export function TraceButton({ trace, onOpen }: { trace: ParseTrace; onOpen: () =
       <CircleCheck className="size-4 text-emerald-600" />
       <span className="font-medium text-slate-800">解析完成</span>
       <span className="font-mono tabular-nums">
-        {duration((trace.endedAt ?? trace.startedAt) - trace.startedAt)}
+        {!trace.neverStarted && duration(parseElapsed(trace, trace.startedAt))}
       </span>
       <span className="ml-auto inline-flex items-center gap-1 text-blue-700 font-medium">
         <History className="size-3.5" />
@@ -234,7 +234,7 @@ export function ParseProgress({
           <span className={'text-[11px] font-medium rounded px-1.5 py-0.5 ' + tone}>{title}</span>
           <div className="ml-auto inline-flex gap-1.5 items-center text-[13px] font-mono tabular-nums text-slate-700">
             <Clock3 className="size-3.5 text-slate-400" />
-            {clock(Math.max(0, (trace.endedAt ?? now) - trace.startedAt))}
+            {!trace.neverStarted && clock(parseElapsed(trace, now))}
           </div>
         </div>
         <div className="flex items-center gap-2 mt-2 text-xs text-slate-500">

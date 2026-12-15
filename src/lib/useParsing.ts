@@ -164,7 +164,7 @@ export function useParsing(
   return {
     record, dirty, busy, saving: saving || !!submitting.length, running, queued, progress, message,
     error, syncError: backend.syncError, submitting: submitting.length,
-    tasks: drawings, batch, runningId, active, waiting, syncing, concurrency,
+    tasks: drawings, batch, runningId, active, waiting, syncing, concurrency, serverNow: backend.snapshot.serverNow,
     configure: backend.configure, connected: backend.connected, liveLayout: current?.layout ?? [],
     following: !pinned, locked, status, select, clear, edit, review,
     addUploads: (records: DrawingRecord[]) => enqueue(records, { upload: true }),

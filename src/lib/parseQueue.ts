@@ -28,6 +28,7 @@ export interface TaskInfo {
   batch: string;
   status: 'queued' | ParseTrace['status'];
   queuePosition?: number;
+  firstStartedAt?: number;
   retry?: { number: number; seconds: number };
   trace?: ParseTrace;
   layout?: LayoutRegion[];
@@ -36,8 +37,30 @@ export interface TaskInfo {
 }
 
 export interface TaskSnapshot {
+  serverNow?: number;
   concurrency: number;
   jobs: TaskInfo[];
+}
+
+export function batchElapsed(
+  batch: DrawingRecord[], active: Map<string, TaskInfo>, waiting: Map<string, TaskInfo>, now: number
+) {
+  let start = Infinity;
+  let end = 0;
+  for (const drawing of batch) {
+    const pending = waiting.get(drawing.id);
+    const running = active.get(drawing.id);
+    if (pending || running) {
+      start = Math.min(start, running?.trace?.startedAt ?? pending?.firstStartedAt ?? Infinity);
+      end = now;
+      continue;
+    }
+    const trace = drawing.lastAttempt ?? drawing.parseTrace;
+    if (!trace || trace.neverStarted || trace.endedAt == null) continue;
+    start = Math.min(start, trace.startedAt);
+    end = Math.max(end, trace.endedAt);
+  }
+  return Number.isFinite(start) ? Math.max(0, end - start) : undefined;
 }
 
 export type PageData = Pick<DrawingRecord, 'imageDataUrl' | 'thumbnailDataUrl' | 'pdfBase64' |

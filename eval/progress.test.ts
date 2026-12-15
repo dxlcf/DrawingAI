@@ -6,6 +6,8 @@ import {
   analysisSteps,
   applyStep,
   finishTrace,
+  formatElapsed,
+  parseElapsed,
   newTrace,
   planRemaining,
   PROGRESS_MIME,
@@ -15,6 +17,22 @@ import {
 import { readModelStream } from '../server/model.ts';
 import { Progress } from '../server/progress.ts';
 import { askAssistant } from '../src/lib/chat.ts';
+import { batchElapsed, type TaskInfo } from '../src/lib/parseQueue.ts';
+import type { DrawingRecord } from '../src/types/drawing.ts';
+
+test('队列从首张开工计时，并发不累加，排队不沿用上次耗时，结束后固定', () => {
+  const trace = { ...newTrace('a', 1, []), startedAt: 1000, endedAt: 8000, status: 'done' as const };
+  const a = { id: 'a', parseTrace: trace } as DrawingRecord;
+  const b = { id: 'b', parseTrace: { ...trace, startedAt: 3000, endedAt: 10000 } } as DrawingRecord;
+  const waiting = new Map<string, TaskInfo>([['b', { id: 'j', drawingId: 'b', batch: '1', status: 'queued', needsSync: false }]]);
+  assert.equal(batchElapsed([b], new Map(), waiting, 12000), undefined);
+  assert.equal(batchElapsed([a, b], new Map(), waiting, 12000), 11000);
+  assert.equal(batchElapsed([a, b], new Map(), new Map(), 12000), 9000);
+  assert.equal(parseElapsed({ ...trace, retryWaitMs: 5000 }, 12000), 2000);
+  assert.equal(parseElapsed({ ...trace, retryPausedAt: 3500 }, 12000), 2500);
+  assert.equal(formatElapsed(9000), '00:09');
+  assert.equal(formatElapsed(3661000), '01:01:01');
+});
 
 function fragmented(text: string) {
   return new ReadableStream<Uint8Array>({

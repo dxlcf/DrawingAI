@@ -171,6 +171,7 @@ test('请求失败后自动让出并发名额，沿用原文件、任务和批�
   assert.deepEqual(calls, ['a.png', 'b.png']);
   assert.ok(first?.signal.aborted);
   assert.equal(waiting.status, 'queued');
+  assert.equal(waiting.firstStartedAt, original.trace?.startedAt);
   assert.deepEqual(waiting.retry, { number: 1, seconds: 5 });
   assert.equal(waiting.needsSync, false);
   assert.equal(waiting.layout, undefined);
@@ -193,6 +194,7 @@ test('请求失败后自动让出并发名额，沿用原文件、任务和批�
   const output = JSON.parse(String(queue.result('owner', original.id)));
   assert.equal(output.trace.autoRetries, 1);
   assert.equal(output.trace.startedAt, original.trace?.startedAt);
+  assert.equal(output.trace.retryWaitMs, 5000);
   assert.ok(output.page.imageDataUrl);
   await until(() => !existsSync(items[0].files[0]));
 });

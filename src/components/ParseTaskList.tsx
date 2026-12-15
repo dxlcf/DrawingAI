@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronRight, PanelLeftClose, RotateCw, Search, X } from 'lucide-react';
+import { ChevronRight, Clock3, PanelLeftClose, RotateCw, Search, X } from 'lucide-react';
 import type { DrawingRecord } from '../types/drawing';
 import { matchesDrawing } from '../lib/drawingLibrary';
-import { AUTO_RETRY_DELAYS_MS } from '../lib/parseQueue';
-import { stepNames } from '../lib/progress';
+import { AUTO_RETRY_DELAYS_MS, batchElapsed } from '../lib/parseQueue';
+import { formatElapsed, parseElapsed, stepNames } from '../lib/progress';
 import type { ParsingSession } from '../lib/useParsing';
 import { StatusBadge } from './DrawingStatus';
 
@@ -22,6 +22,7 @@ export function QueueProgress({ session }: { session: ParsingSession }) {
   const failed = batch.filter((d) => session.status(d) === 'error').length;
   const stopped = batch.filter((d) => session.status(d) === 'stopped').length;
   const success = done - failed - stopped;
+  const elapsed = batchElapsed(batch, active, waiting, session.serverNow ?? Date.now());
   const current = batch.find((d) => d.id === runningId);
   return (
     <section aria-label="批量解析进度" className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600 tabular-nums">
@@ -35,6 +36,12 @@ export function QueueProgress({ session }: { session: ParsingSession }) {
           <div className="bg-slate-400" style={{ width: 100 * stopped / batch.length + '%' }} />
         </div>
       </div>
+      {elapsed != null && (
+        <span className="inline-flex items-center gap-1.5 whitespace-nowrap" title="从首张图纸开始解析计时，并发任务不重复累加">
+          <Clock3 className="size-3.5" />队列总耗时
+          <span className="font-medium text-slate-900">{formatElapsed(elapsed)}</span>
+        </span>
+      )}
       <div className="flex flex-wrap gap-x-3 gap-y-1">
         <span className="text-emerald-700">成功 {success}</span>
         <span className={failed ? 'text-red-700' : ''}>失败 {failed}</span>
@@ -109,6 +116,7 @@ export function ParseTaskList({ drawings, session, onCollapse }: Props) {
           const isRunning = status === 'running';
           const trace = active.get(d.id)?.trace;
           const queued = waiting.get(d.id);
+          const timing = queued || status === 'syncing' ? undefined : trace ?? d.lastAttempt ?? d.parseTrace;
           const retry = queued?.retry;
           const action = retry ? '停止自动重试' : '移出队列';
           const steps = trace?.steps ?? [];
@@ -127,6 +135,14 @@ export function ParseTaskList({ drawings, session, onCollapse }: Props) {
               </button>
               <div className="mt-1.5 flex items-center justify-between gap-1">
                 <StatusBadge record={d} status={status} />
+                {timing && !timing.neverStarted && (
+                  <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-slate-600 tabular-nums"
+                    title="解析耗时（不含排队和自动重试等待）">
+                    <Clock3 className="size-3" aria-hidden="true" />
+                    <span className="sr-only">解析耗时</span>
+                    {formatElapsed(parseElapsed(timing, session.serverNow ?? Date.now()))}
+                  </span>
+                )}
                 {isRunning && <span className="truncate text-[11px] text-blue-700" title={stage}>{stage || '处理中'} · {completed}/{steps.length}</span>}
                 {queued && (
                   <button className="inline-flex items-center gap-1 py-1 text-[11px] text-slate-600 tabular-nums hover:text-red-700"

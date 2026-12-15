@@ -45,11 +45,25 @@ export interface ParseTrace {
   fileName: string;
   page: number;
   startedAt: number;
+  neverStarted?: boolean;
+  retryPausedAt?: number;
+  retryWaitMs?: number;
   autoRetries?: number;
   endedAt?: number;
   status: 'running' | 'done' | 'error' | 'stopped';
   error?: string;
   steps: ParseStep[];
+}
+
+export function parseElapsed(trace: ParseTrace, now: number) {
+  return Math.max(0, (trace.retryPausedAt ?? trace.endedAt ?? now) - trace.startedAt - (trace.retryWaitMs ?? 0));
+}
+
+export function formatElapsed(ms: number) {
+  const seconds = Math.floor(Math.max(0, ms) / 1000);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  const hours = Math.floor(seconds / 3600);
+  return (hours ? pad(hours) + ':' : '') + pad(Math.floor(seconds / 60) % 60) + ':' + pad(seconds % 60);
 }
 
 export function formatBytes(bytes: number) {

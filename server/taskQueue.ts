@@ -65,8 +65,9 @@ export class TaskQueue {
     const setting = this.db.prepare("SELECT value FROM settings WHERE key='concurrency'").get();
     this.limit = validConcurrency(setting?.value) ? setting.value : 1;
     // A server restart loses in-memory credentials. Do not silently repeat paid calls.
-    for (const row of this.db.prepare("SELECT id, trace, files FROM jobs WHERE status IN ('running','queued')").all()) {
+    for (const row of this.db.prepare("SELECT id, status, trace, files FROM jobs WHERE status IN ('running','queued')").all()) {
       const trace = finishTrace(JSON.parse(String(row.trace)), 'error', '服务已重启，请重试该任务。');
+      if (row.status === 'queued' && trace.retryPausedAt == null) trace.neverStarted = true;
       this.complete(String(row.id), { trace });
       discardFiles(JSON.parse(String(row.files)));
     }
@@ -132,6 +133,7 @@ export class TaskQueue {
         job.trace = {
           ...newTrace(fileName, page, preparationSteps(job.item.input)),
           startedAt, autoRetries: (autoRetries ?? 0) + 1,
+          retryWaitMs: (job.trace.retryWaitMs ?? 0) + now - job.trace.retryPausedAt!,
         };
         job.retryAt = undefined;
       } else {
@@ -151,7 +153,8 @@ export class TaskQueue {
   }
 
   private requeue(job: Job, delay: number) {
-    this.db.prepare("UPDATE jobs SET status='queued' WHERE id=?").run(job.id);
+    job.trace.retryPausedAt = Date.now();
+    this.db.prepare("UPDATE jobs SET status='queued', trace=? WHERE id=?").run(JSON.stringify(job.trace), job.id);
     // Retain the last steps for a stop during backoff, but release the decoded drawing.
     job.progress = undefined;
     job.layout = undefined;
@@ -205,13 +208,14 @@ export class TaskQueue {
     const rows = this.db.prepare(`SELECT id, drawing, batch, status, output IS NOT NULL AS unsynced
       FROM jobs WHERE owner=? ORDER BY rowid`).all(owner);
     // SQLite row order is the submission order. A retry rejoins at the back of the queue.
-    const waiting = new Map<string, Pick<TaskInfo, 'queuePosition' | 'retry'>>();
+    const waiting = new Map<string, Pick<TaskInfo, 'queuePosition' | 'retry' | 'firstStartedAt'>>();
     const now = Date.now();
     let position = 0;
     for (const job of this.pending) {
       if (job.owner !== owner) continue;
       const seconds = Math.max(0, Math.ceil(((job.retryAt ?? now) - now) / 1000));
       waiting.set(job.id, {
+        firstStartedAt: job.retryAt ? job.trace.startedAt : undefined,
         queuePosition: seconds ? undefined : ++position,
         retry: job.retryAt ? { number: (job.trace.autoRetries ?? 0) + 1, seconds } : undefined,
       });
@@ -225,7 +229,7 @@ export class TaskQueue {
         trace: live?.trace, layout: live?.layout, preview: !!live?.preview,
       };
     });
-    return { concurrency: this.limit, jobs };
+    return { concurrency: this.limit, jobs, serverNow: now };
   }
 
   result(owner: string, id: string) {
