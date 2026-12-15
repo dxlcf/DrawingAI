@@ -1,7 +1,8 @@
 import { relationLabels, type BomGraph, type BomJob } from '../types/bom.ts';
 import type { DrawingRecord, LlmConfig, RagMessage } from '../types/drawing.ts';
 import { needsReview } from './bom.ts';
-import { stepNames, type ParseTrace } from './progress.ts';
+import { PROGRESS_MIME, streamLines, stepNames, type ParseTrace } from './progress.ts';
+import type { ChatEvent, ChatListener } from '../types/chat.ts';
 
 export type ChatMode = 'search' | 'parsing' | 'bom';
 
@@ -89,15 +90,48 @@ export function bomKnowledge(graph: BomGraph, job?: BomJob) {
   }];
 }
 
-export async function askAssistant(mode: ChatMode, query: string, messages: RagMessage[], knowledgeBase: unknown[],
-  llmConfig: LlmConfig, signal: AbortSignal): Promise<string> {
-  const history = messages.slice(-8).map(({ role, text }) => ({ role, text }));
+export async function requestChat<T extends { answer: string }>(
+  body: { mode: ChatMode; query: string; llmConfig: LlmConfig; [key: string]: unknown },
+  messages: RagMessage[],
+  signal: AbortSignal,
+  notify?: ChatListener
+): Promise<T> {
   const res = await fetch('/api/ai/rag-chat', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
-    body: JSON.stringify({ mode, query, history, knowledgeBase, llmConfig }),
+    method: 'POST',
+    headers: { Accept: PROGRESS_MIME, 'Content-Type': 'application/json', 'X-Drawing-Library': 'shared' },
+    signal,
+    cache: 'no-store',
+    body: JSON.stringify({ ...body, history: messages.slice(-8).map(({ role, text }) => ({ role, text })) }),
   });
-  const data = await res.json().catch(() => null);
-  if (!res.ok) throw new Error(data?.error || `智能问答失败 (HTTP ${res.status})`);
-  if (typeof data?.answer !== 'string' || !data.answer.trim()) throw new Error('未收到模型回复，请重试。');
-  return data.answer.trim();
+  function checked(data: T) {
+    if (typeof data?.answer !== 'string' || !data.answer.trim()) throw new Error('未收到模型回复，请重试。');
+    return data;
+  }
+  if (!res.ok || !res.headers.get('Content-Type')?.includes(PROGRESS_MIME)) {
+    const data = await res.json().catch(() => null);
+    signal.throwIfAborted();
+    if (!res.ok) throw new Error(data?.error || `智能问答失败 (HTTP ${res.status})`);
+    return checked(data);
+  }
+  if (!res.body) throw new Error('未收到模型回复，请重试。');
+  for await (const line of streamLines(res.body)) {
+    signal.throwIfAborted();
+    if (!line) continue;
+    let event: ChatEvent<T>;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      throw new Error('回答数据格式异常，请重试。');
+    }
+    if (event.type === 'error') throw new Error(event.message);
+    if (event.type === 'result') return checked(event.result);
+    if (event.type === 'delta' || event.type === 'status') notify?.(event);
+  }
+  throw new Error('回答传输中断，请重试。');
+}
+
+export async function askAssistant(mode: ChatMode, query: string, messages: RagMessage[], knowledgeBase: unknown[],
+  llmConfig: LlmConfig, signal: AbortSignal, notify?: ChatListener): Promise<string> {
+  const result = await requestChat({ mode, query, knowledgeBase, llmConfig }, messages, signal, notify);
+  return result.answer.trim();
 }

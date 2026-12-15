@@ -3,6 +3,10 @@ import {
   ArrowUpRight,
   ChevronDown,
   FileImage,
+  FolderOpen,
+  LayoutGrid,
+  List,
+  Maximize2,
   ImagePlus,
   Loader2,
   MessageSquare,
@@ -34,12 +38,24 @@ const tagsOf = (d: DrawingRecord) => {
 };
 const unique = (values: string[]) =>
   [...new Set(values.filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'));
-const input = 'library-input w-full min-w-0';
-const prompts = ['哪些图纸有表面处理或防腐要求？', '按材料统计项目中的图纸数量', '列出装配图及需要确认的子图'];
+const input = 'library-input h-8 w-full min-w-0 border-slate-200';
+const prompts = [
+  '哪些图纸有表面处理或防腐要求？',
+  '按材料统计项目中的图纸数量',
+  '列出装配图及需要确认的子图',
+];
 
-export function DrawingSearchView({ projectId, graph, drawings, onOpenDrawing, settings, onOpenSettings }: Props) {
+export function DrawingSearchView({
+  projectId,
+  graph,
+  drawings,
+  onOpenDrawing,
+  settings,
+  onOpenSettings,
+}: Props) {
   const [query, setQuery] = useState('');
   const [filters, setFilters] = useState<SearchFilters>({});
+  const [grid, setGrid] = useState(true);
   const [expanded, setExpanded] = useState(false);
   const [visual, setVisual] = useState(false);
   const [chatOpen, setChatOpen] = useState(desktopChat);
@@ -63,7 +79,9 @@ export function DrawingSearchView({ projectId, graph, drawings, onOpenDrawing, s
       ),
       version: unique(drawings.map((d) => d.extraction.title_block.version)),
       category: unique(drawings.flatMap((d) => d.extraction.semantic_dimensions.map((x) => x.category))),
-      unit: unique(drawings.flatMap((d) => d.extraction.semantic_dimensions.map((x) => dimensionParts(x).unit))),
+      unit: unique(
+        drawings.flatMap((d) => d.extraction.semantic_dimensions.map((x) => dimensionParts(x).unit))
+      ),
       tags: unique(drawings.flatMap(tagsOf)),
     }),
     [drawings]
@@ -239,9 +257,9 @@ export function DrawingSearchView({ projectId, graph, drawings, onOpenDrawing, s
   );
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <header className="flex shrink-0 items-center gap-2 border-b border-slate-200 bg-white px-3 py-2.5 sm:px-5">
-        <h1 className="mr-auto text-sm font-semibold sm:text-base">
+    <div className="flex h-full min-h-0 flex-col bg-[#f5f7fb]">
+      <header className="flex shrink-0 items-center gap-2 border-b border-slate-200 bg-white px-3 py-3 sm:px-6">
+        <h1 className="mr-auto text-sm font-semibold sm:text-[17px]">
           图纸检索{' '}
           <span className="ml-2 hidden text-xs font-normal text-slate-500 sm:inline">
             {drawings.length} 张已解析
@@ -255,17 +273,20 @@ export function DrawingSearchView({ projectId, graph, drawings, onOpenDrawing, s
           </button>
         )}
       </header>
-      <div className="flex min-h-0 flex-1 gap-3 p-3 sm:p-4">
-        <main className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto text-xs">
+      <div className="flex min-h-0 flex-1">
+        <section
+          aria-label="检索工作区"
+          className="@container flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto text-xs"
+        >
           <form
             onSubmit={(e) => {
               e.preventDefault();
               void submit();
             }}
-            className="shrink-0 rounded-lg border border-slate-200 bg-white p-3 shadow-xs"
+            className="shrink-0 border-b border-slate-200 bg-white px-3 py-3 @lg:px-6 @lg:py-4"
           >
-            <div className="flex gap-2">
-              <label className="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-md border border-slate-300 px-3 focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-100">
+            <div className="flex items-center gap-1 rounded-xl border border-slate-300 bg-white p-1 shadow-xs transition-shadow focus-within:border-blue-500 focus-within:ring-3 focus-within:ring-blue-100">
+              <div className="flex h-9 min-w-0 flex-1 items-center gap-2 pl-2 @lg:pl-3">
                 <Search size={16} className="shrink-0 text-slate-400" />
                 <input
                   className="min-w-0 flex-1 text-sm outline-none"
@@ -275,7 +296,7 @@ export function DrawingSearchView({ projectId, graph, drawings, onOpenDrawing, s
                     clearResult();
                     setQuery(e.target.value);
                   }}
-                  placeholder="输入图号、零件特征或技术要求"
+                  placeholder="搜索图号、零件名称或技术要求"
                 />
                 {query && (
                   <button
@@ -289,10 +310,41 @@ export function DrawingSearchView({ projectId, graph, drawings, onOpenDrawing, s
                     <X size={15} />
                   </button>
                 )}
-              </label>
-              <button type="submit" disabled={searching || !drawings.length} className="action-primary px-4">
-                {searching ? <Loader2 size={15} className="animate-spin" /> : <Search size={15} />}
-                {searching ? '检索中' : '混合检索'}
+              </div>
+              <input
+                hidden
+                type="file"
+                accept={acceptedExtensions}
+                ref={choose}
+                aria-label="上传参考图"
+                onChange={(e) => {
+                  setFile(e.target.files?.[0]);
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                className="flex shrink-0 items-center gap-1.5 rounded-lg p-2 text-slate-600 hover:bg-blue-50 hover:text-blue-700"
+                aria-label={reference ? '更换参考图' : '以图搜图'}
+                title="上传参考图"
+                onClick={() => choose.current?.click()}
+              >
+                <ImagePlus size={15} />
+                <span className="hidden @lg:inline">{reference ? '更换参考图' : '以图搜图'}</span>
+              </button>
+              <button
+                type="submit"
+                disabled={searching || !drawings.length}
+                className="action-primary h-9 gap-0 rounded-lg px-4 text-[13px] @lg:px-5"
+              >
+                {searching && <Loader2 size={15} className="animate-spin" />}
+                {searching ? (
+                  '检索中'
+                ) : (
+                  <>
+                    <span className="hidden @sm:inline">混合</span>检索
+                  </>
+                )}
               </button>
             </div>
             {reference && (
@@ -320,25 +372,11 @@ export function DrawingSearchView({ projectId, graph, drawings, onOpenDrawing, s
               </div>
             )}
             <div className="mt-2.5 flex flex-wrap items-center gap-2">
-              <input
-                hidden
-                type="file"
-                accept={acceptedExtensions}
-                ref={choose}
-                aria-label="上传参考图"
-                onChange={(e) => {
-                  setFile(e.target.files?.[0]);
-                  e.target.value = '';
-                }}
-              />
-              <button type="button" className="action-secondary" onClick={() => choose.current?.click()}>
-                <ImagePlus size={15} />
-                {reference ? '更换参考图' : '以图搜图'}
-              </button>
+              <div className="hidden w-36 @lg:block">{select('material', '材料')}</div>
               <button
                 type="button"
                 aria-pressed={visual}
-                className="action-secondary aria-pressed:border-blue-400 aria-pressed:bg-blue-50 aria-pressed:text-blue-700"
+                className="action-secondary h-8 border-slate-200 aria-pressed:border-blue-400 aria-pressed:bg-blue-50 aria-pressed:text-blue-700"
                 title="使用文字描述外观，加入整图向量检索"
                 onClick={() => {
                   clearResult();
@@ -348,10 +386,9 @@ export function DrawingSearchView({ projectId, graph, drawings, onOpenDrawing, s
                 <ScanSearch size={15} />
                 外形匹配
               </button>
-              <div className="hidden min-w-24 max-w-48 flex-1 xl:block">{select('material', '材料')}</div>
               <button
                 type="button"
-                className="action-secondary"
+                className="action-secondary h-8 border-slate-200 aria-expanded:bg-blue-50 aria-expanded:text-blue-700"
                 aria-expanded={expanded}
                 onClick={() => setExpanded(!expanded)}
               >
@@ -361,7 +398,8 @@ export function DrawingSearchView({ projectId, graph, drawings, onOpenDrawing, s
               </button>
               <button
                 type="button"
-                className="ml-auto inline-flex items-center gap-1 text-slate-500 hover:text-blue-700"
+                disabled={!query && !filterCount && !reference && !visual && !result && !searching}
+                className="ml-auto inline-flex items-center gap-1 text-slate-500 hover:text-blue-700 disabled:cursor-default disabled:text-slate-400"
                 title="重置筛选"
                 onClick={reset}
               >
@@ -371,8 +409,8 @@ export function DrawingSearchView({ projectId, graph, drawings, onOpenDrawing, s
             </div>
             {expanded && (
               <div className="mt-3 space-y-3 border-t border-slate-100 pt-3">
-                <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
-                  <div className="xl:hidden">{select('material', '材料')}</div>
+                <div className="grid grid-cols-2 gap-2 @xl:grid-cols-4">
+                  <div className="@lg:hidden">{select('material', '材料')}</div>
                   {select('version', '版次')}
                   {select('category', '标注类型')}
                   {select('unit', '单位')}
@@ -415,7 +453,9 @@ export function DrawingSearchView({ projectId, graph, drawings, onOpenDrawing, s
                       aria-label={k === 'min' ? '数值下限' : '数值上限'}
                       placeholder={k === 'min' ? '数值下限 ≥' : '数值上限 ≤'}
                       value={filters[k] ?? ''}
-                      onChange={(e) => filter({ [k]: e.target.value === '' ? undefined : Number(e.target.value) })}
+                      onChange={(e) =>
+                        filter({ [k]: e.target.value === '' ? undefined : Number(e.target.value) })
+                      }
                     />
                   ))}
                 </div>
@@ -442,13 +482,16 @@ export function DrawingSearchView({ projectId, graph, drawings, onOpenDrawing, s
             )}
           </form>
           {((error || result?.warnings.length) && (
-            <p role="alert" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">
+            <p
+              role="alert"
+              className="mx-3 mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900"
+            >
               {error || result?.warnings.join(' · ')}
             </p>
           )) ||
             null}
-          <div className="flex shrink-0 items-center gap-2 px-1 text-slate-500">
-            <strong className="text-slate-800">
+          <div className="flex shrink-0 items-center gap-2 px-3 py-3 text-slate-500 @lg:px-6">
+            <strong className="text-sm font-semibold text-slate-900">
               {searching
                 ? '正在检索'
                 : result?.ranked
@@ -459,18 +502,43 @@ export function DrawingSearchView({ projectId, graph, drawings, onOpenDrawing, s
                       ? '快速筛选'
                       : '全部图纸'}
             </strong>
-            <span className="tabular-nums">{result?.total ?? rows.length} 张</span>
-            {result?.ranked && <span className="ml-auto">按相关性排序</span>}
+            <span className="tabular-nums" aria-live="polite">
+              {result?.total ?? rows.length} 张
+            </span>
+            {result?.ranked && <span className="hidden @sm:inline">· 按相关性排序</span>}
             {searching && (
-              <button className="ml-auto text-blue-700" onClick={clearResult}>
+              <button className="text-blue-700" onClick={clearResult}>
                 取消
               </button>
             )}
+            <div
+              aria-label="结果视图"
+              role="group"
+              className="ml-auto flex gap-0.5 rounded-lg border border-slate-200 bg-white p-0.5"
+            >
+              {(
+                [
+                  ['网格视图', LayoutGrid, true],
+                  ['列表视图', List, false],
+                ] as const
+              ).map(([label, Icon, value]) => (
+                <button
+                  key={label}
+                  title={label}
+                  aria-label={label}
+                  aria-pressed={grid === value}
+                  className="grid h-6 w-8 place-items-center rounded-md hover:text-blue-700 aria-pressed:bg-blue-50 aria-pressed:text-blue-700"
+                  onClick={() => setGrid(value)}
+                >
+                  <Icon size={15} />
+                </button>
+              ))}
+            </div>
           </div>
           <div
             ref={list}
             aria-busy={searching}
-            className="min-h-44 space-y-2 overflow-y-auto pr-0.5 max-lg:shrink-0 lg:flex-1"
+            className="min-h-44 flex-1 overflow-y-auto px-3 pb-5 @lg:px-6"
           >
             {searching && !result ? (
               <div className="flex min-h-40 items-center justify-center gap-2 text-slate-500">
@@ -486,122 +554,175 @@ export function DrawingSearchView({ projectId, graph, drawings, onOpenDrawing, s
                     : '没有直接匹配，按回车搜索相关内容'}
               </div>
             ) : (
-              rows.map(({ d, hit }, i) => {
-                const e = d.extraction,
-                  t = e.title_block;
-                return (
-                  <article
-                    key={d.id}
-                    className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white p-3 transition-colors hover:border-blue-300 sm:flex-row"
-                  >
-                    <button
-                      onClick={() => onOpenDrawing(d)}
-                      className="group relative flex h-32 shrink-0 items-center justify-center overflow-hidden rounded-md border border-slate-200 bg-slate-50 sm:w-40 xl:w-48"
+              <div
+                className={
+                  grid
+                    ? 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,244px),1fr))] gap-3.5'
+                    : 'space-y-3'
+                }
+              >
+                {rows.map(({ d, hit }, i) => {
+                  const e = d.extraction,
+                    t = e.title_block;
+                  const path = d.relativePath || d.fileName;
+                  const title = t.part_name || d.fileName;
+                  const folder = path
+                    .split(/[\\/]/)
+                    .slice(0, -1)
+                    .join(' / ')
+                    .replace(/[\uE000-\uF8FF]/g, ' · ');
+                  const meta = [
+                    t.part_number,
+                    t.version && '版次 ' + t.version,
+                    folder || (t.part_name && d.fileName),
+                  ]
+                    .filter(Boolean)
+                    .join(' · ');
+                  const tags = [
+                    ...new Set(
+                      [
+                        t.material,
+                        ...e.flags.drawing_category,
+                        ...e.flags.process_and_precision_flags,
+                      ].filter(Boolean)
+                    ),
+                  ];
+                  return (
+                    <article
+                      key={d.id}
+                      className={
+                        'flex min-w-0 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs transition hover:border-blue-300 hover:shadow-md ' +
+                        (grid ? 'flex-col' : 'flex-row')
+                      }
                     >
-                      {d.thumbnailDataUrl || d.imageDataUrl ? (
-                        <img
-                          className="size-full bg-white object-contain transition-transform group-hover:scale-105"
-                          alt={t.part_name || d.fileName}
-                          src={d.thumbnailDataUrl || d.imageDataUrl}
-                        />
-                      ) : (
-                        <FileImage size={28} className="text-slate-400" />
-                      )}
-                      {result?.ranked && (
-                        <span className="absolute top-1 left-1 rounded bg-slate-800/90 px-1.5 py-0.5 font-mono text-[10px] text-white">
-                          {String(i + 1).padStart(2, '0')}
+                      <button
+                        aria-label={'查看结果 ' + title}
+                        onClick={() => onOpenDrawing(d)}
+                        className={
+                          'drawing-sheet group relative flex shrink-0 items-center justify-center overflow-hidden p-3 ' +
+                          (grid
+                            ? 'h-44 border-b border-slate-200'
+                            : 'w-[30%] max-w-60 border-r border-slate-200 @max-md:p-1.5')
+                        }
+                      >
+                        {d.thumbnailDataUrl || d.imageDataUrl ? (
+                          <img
+                            loading="lazy"
+                            className="max-h-36 max-w-full bg-white object-contain shadow-[0_1px_5px_#33415526] transition-transform duration-300 group-hover:scale-105"
+                            alt={title}
+                            src={d.thumbnailDataUrl || d.imageDataUrl}
+                          />
+                        ) : (
+                          <FileImage size={28} className="text-slate-400" />
+                        )}
+                        <span className="absolute top-2 left-2 rounded border border-slate-200 bg-white/95 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600">
+                          {result?.ranked
+                            ? '#' + String(i + 1).padStart(2, '0')
+                            : d.fileName.split('.').at(-1)?.toUpperCase().slice(0, 6)}
                         </span>
-                      )}
-                    </button>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <button
-                            className="block max-w-full truncate text-left text-sm font-semibold hover:text-blue-700"
-                            onClick={() => onOpenDrawing(d)}
-                          >
-                            {t.part_name || d.fileName}
-                          </button>
-                          <p className="mt-1 truncate text-slate-500" title={d.relativePath || d.fileName}>
-                            <span className="font-mono text-blue-700">{t.part_number || '未编号'}</span>
-                            {t.version && ' · 版次 ' + t.version} · {d.relativePath || d.fileName}
-                          </p>
-                        </div>
+                        <span className="absolute top-2 right-2 rounded-md bg-white p-1.5 text-blue-700 opacity-0 shadow-sm transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+                          <Maximize2 size={14} />
+                        </span>
+                      </button>
+                      <div className="flex min-w-0 flex-1 flex-col p-3.5">
                         <button
-                          className="flex shrink-0 items-center gap-1 text-blue-700 hover:underline"
+                          className="block w-full truncate text-left text-[15px] font-semibold leading-5 text-slate-900 hover:text-blue-700"
+                          title={title}
                           onClick={() => onOpenDrawing(d)}
                         >
-                          查看结果
-                          <ArrowUpRight size={14} />
+                          {title}
                         </button>
-                      </div>
-                      {e.flags.summary && (
-                        <p className="mt-2 line-clamp-2 leading-5 text-slate-600">{e.flags.summary}</p>
-                      )}
-                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                        {hit?.channels.map((c) => (
-                          <span key={c} className="rounded bg-teal-50 px-1.5 py-1 text-[11px] text-teal-800">
-                            {c}
-                          </span>
-                        ))}
-                        {[
-                          ...new Set(
-                            [
-                              t.material,
-                              ...e.flags.drawing_category,
-                              ...e.flags.process_and_precision_flags,
-                            ].filter(Boolean)
-                          ),
-                        ]
-                          .slice(0, 4)
-                          .map((v) => (
-                            <span className="rounded bg-slate-100 px-1.5 py-1 text-[11px] text-slate-600" key={v}>
-                              {v}
-                            </span>
-                          ))}
-                        <button
-                          className="ml-auto inline-flex items-center gap-1 py-1 text-blue-700 hover:underline"
-                          onClick={() =>
-                            selectReference({
-                              source: { drawing: d.id },
-                              title: d.relativePath || d.fileName,
-                              preview: d.thumbnailDataUrl || d.imageDataUrl,
-                            })
-                          }
-                        >
-                          <ScanSearch size={14} />
-                          找相似图
-                        </button>
-                      </div>
-                      {hit && hit.evidence.length > 0 && (
-                        <details className="mt-2 border-t border-slate-100 pt-2">
-                          <summary className="cursor-pointer truncate text-slate-600 hover:text-blue-700">
-                            <span className="font-medium text-blue-700">查看依据 · {hit.evidence.length}</span>　
-                            {hit.evidence[0].label}　{hit.evidence[0].raw}
-                          </summary>
-                          <div className="mt-1.5 max-h-60 overflow-auto">
-                            {hit.evidence.map((ev) => (
-                              <button
-                                key={ev.id}
-                                onClick={() => openEvidence(ev)}
-                                className="flex w-full items-start gap-2 rounded px-2 py-1.5 text-left leading-5 hover:bg-blue-50"
+                        {meta && (
+                          <p
+                            className="mt-1 flex items-center gap-1.5 text-[11px] leading-4 text-slate-500"
+                            title={path}
+                          >
+                            <FolderOpen size={12} className="shrink-0" />
+                            <span className="truncate">{meta}</span>
+                          </p>
+                        )}
+                        {e.flags.summary && (
+                          <p
+                            className="mt-2 line-clamp-2 text-[13px] leading-5 text-slate-600"
+                            title={e.flags.summary}
+                          >
+                            {e.flags.summary}
+                          </p>
+                        )}
+                        <div className="mt-auto flex items-center gap-1.5 pt-3">
+                          <div
+                            className={
+                              'flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden ' +
+                              (grid ? '' : '@max-md:[&>span:not(:first-child)]:hidden')
+                            }
+                          >
+                            {hit?.channels.slice(0, grid ? 1 : 3).map((c) => (
+                              <span
+                                key={c}
+                                className="truncate rounded bg-teal-50 px-1.5 py-1 text-[11px] text-teal-800"
+                                title={hit.channels.join(' · ')}
                               >
-                                <span className="w-1/3 shrink-0 break-words text-slate-500">{ev.label}</span>
-                                <span className="min-w-0 flex-1 break-words text-slate-800">{ev.raw}</span>
-                                <ArrowUpRight size={14} className="mt-0.5 shrink-0 text-blue-600" />
-                              </button>
+                                {c}
+                              </span>
+                            ))}
+                            {tags.slice(0, grid ? (hit ? 1 : 2) : 4).map((v) => (
+                              <span
+                                className="truncate rounded bg-slate-100 px-1.5 py-1 text-[11px] text-slate-600"
+                                title={v}
+                                key={v}
+                              >
+                                {v}
+                              </span>
                             ))}
                           </div>
-                        </details>
-                      )}
-                    </div>
-                  </article>
-                );
-              })
+                          <button
+                            className="ml-auto inline-flex shrink-0 items-center gap-1 rounded py-1 text-blue-700 hover:underline"
+                            onClick={() =>
+                              selectReference({
+                                source: { drawing: d.id },
+                                title: path,
+                                preview: d.thumbnailDataUrl || d.imageDataUrl,
+                              })
+                            }
+                          >
+                            <ScanSearch size={14} />
+                            找相似图
+                          </button>
+                        </div>
+                        {hit && hit.evidence.length > 0 && (
+                          <details className="mt-2 border-t border-slate-100 pt-2">
+                            <summary className="cursor-pointer truncate text-slate-600 hover:text-blue-700">
+                              <span className="font-medium text-blue-700">
+                                查看依据 · {hit.evidence.length}
+                              </span>
+                              　{hit.evidence[0].label}　{hit.evidence[0].raw}
+                            </summary>
+                            <div className="mt-1.5 max-h-60 overflow-auto">
+                              {hit.evidence.map((ev) => (
+                                <button
+                                  key={ev.id}
+                                  onClick={() => openEvidence(ev)}
+                                  className="flex w-full items-start gap-2 rounded px-2 py-1.5 text-left leading-5 hover:bg-blue-50"
+                                >
+                                  <span className="w-1/3 shrink-0 break-words text-slate-500">
+                                    {ev.label}
+                                  </span>
+                                  <span className="min-w-0 flex-1 break-words text-slate-800">{ev.raw}</span>
+                                  <ArrowUpRight size={14} className="mt-0.5 shrink-0 text-blue-600" />
+                                </button>
+                              ))}
+                            </div>
+                          </details>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
             )}
             {result && result.hits.length < result.total && (
               <button
-                className="action-secondary w-full"
+                className="action-secondary mt-3 w-full"
                 disabled={searching}
                 onClick={() => submit(reference, result.hits.length)}
               >
@@ -609,7 +730,7 @@ export function DrawingSearchView({ projectId, graph, drawings, onOpenDrawing, s
               </button>
             )}
           </div>
-        </main>
+        </section>
         <ChatSidebar
           key={stamp}
           open={chatOpen}
@@ -629,8 +750,8 @@ export function DrawingSearchView({ projectId, graph, drawings, onOpenDrawing, s
           onOpenSettings={onOpenSettings}
           search={{ projectId, filters, reference: reference?.source, onEvidence: openEvidence }}
         >
-          <p className="text-xs leading-5 text-slate-500">
-            助手共享当前筛选条件和参考图。点击回答中的引用可查看图纸原文。
+          <p className="mx-auto max-w-64 text-center text-xs leading-5 text-slate-500">
+            根据当前筛选条件和参考图查找答案，点击引用编号即可查看图纸原文。
           </p>
         </ChatSidebar>
       </div>

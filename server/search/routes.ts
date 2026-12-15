@@ -5,7 +5,7 @@ import { SearchIndexer } from './indexer.ts';
 import { SearchEngine } from './engine.ts';
 import { SearchProvider } from './providers.ts';
 import { SearchError } from './filters.ts';
-import { askSearch } from './agent.ts';
+import { chatHandler } from '../chat.ts';
 import { ModelError } from '../model.ts';
 
 function validateModels(v: SearchModels) {
@@ -96,11 +96,7 @@ export function mountSearch(app: Express, library: DrawingStore, index = new Sea
     path,
     handler((req, id, signal) => engine.search(id, req.body || {}, signal))
   );
-  const chat = handler((req, id, signal) => {
-    if (typeof req.body.query !== 'string' || !req.body.query.trim()) throw new SearchError('请输入问题');
-    return askSearch(engine, id, () => library.projects.graph(id), req.body, signal);
-  });
-  app.post('/api/ai/rag-chat', (req, res, next) => (req.body?.mode === 'search' ? chat(req, res) : next()));
+  app.post('/api/ai/rag-chat', chatHandler(engine, library));
   index.start();
   return index;
 }

@@ -77,6 +77,8 @@ export interface SearchTrace {
 }
 export interface SearchAnswer {
   answer: string;
+  /** Structured version of the excerpt table following the opening summary. */
+  excerpts?: { text: string; refs: number[] }[];
   citations: Evidence[];
   steps: SearchTrace[];
   warnings: string[];

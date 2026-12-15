@@ -121,8 +121,12 @@ export interface Usage {
   model: string;
 }
 
-// Consume public answer text only. No hidden reasoning or raw deltas enter the UI.
-export async function readModelStream(body: ReadableStream<Uint8Array>, onChars: (n: number) => void) {
+// Forward only public answer text, never reasoning, tool calls or raw provider events.
+export async function readModelStream(
+  body: ReadableStream<Uint8Array>,
+  onChars?: (n: number) => void,
+  onDelta?: (text: string) => void
+) {
   let content = '';
   let model: string | undefined;
   let usage: { prompt_tokens?: number; completion_tokens?: number } | undefined;
@@ -140,10 +144,14 @@ export async function readModelStream(body: ReadableStream<Uint8Array>, onChars:
     if (part.model) model = part.model;
     if (part.usage) usage = part.usage;
     const choice = part.choices?.[0];
-    const text = choice?.delta?.content;
+    const delta = choice?.delta?.content;
+    const text = Array.isArray(delta)
+      ? delta.filter(part => part?.type === 'text' && typeof part.text === 'string').map(part => part.text).join('')
+      : delta;
     if (typeof text === 'string' && text.length) {
       content += text;
-      onChars(content.length);
+      onChars?.(content.length);
+      onDelta?.(text);
     }
     if (choice?.finish_reason) ended = true;
   }
@@ -160,6 +168,7 @@ export async function callOpenAiCompatibleChat(
     expectJson?: boolean;
     maxTokens?: number;
     deterministic?: boolean;
+    onDelta?: (text: string) => void;
   }
 ): Promise<string> {
   const validatedUrl = await validateExternalApiUrl(options.baseUrl);
@@ -174,7 +183,7 @@ export async function callOpenAiCompatibleChat(
     throw new ModelError(400, '请先在系统设置中填写对应模型的 API Key。');
   }
 
-  let streaming = !!options.onChars;
+  let streaming = !!(options.onChars || options.onDelta);
   const doRequest = async (withJsonMode: boolean) => {
     const body: Record<string, unknown> = {
       model,
@@ -185,7 +194,7 @@ export async function callOpenAiCompatibleChat(
     }
     if (streaming) {
       body.stream = true;
-      body.stream_options = { include_usage: true };
+      if (options.onUsage) body.stream_options = { include_usage: true };
     }
     if (options.deterministic) {
       body.temperature = 0;
@@ -223,7 +232,7 @@ export async function callOpenAiCompatibleChat(
 
       const data =
         resp.body && resp.headers.get('content-type')?.includes('text/event-stream')
-          ? await readModelStream(resp.body, options.onChars ?? (() => {}))
+          ? await readModelStream(resp.body, options.onChars, options.onDelta)
           : await resp.json();
       options.onUsage?.({
         prompt: Number(data.usage?.prompt_tokens || 0),

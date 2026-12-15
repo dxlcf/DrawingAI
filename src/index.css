@@ -108,6 +108,12 @@
   }
 }
 
+.drawing-sheet {
+  background-color: #f1f5fa;
+  background-image: radial-gradient(#cbd5e1 0.7px, transparent 0.8px);
+  background-size: 12px 12px;
+}
+
 /* Subtle engineering drafting grid for the CAD viewport backdrop */
 .cad-viewport-grid {
   background-color: #eef2f6;

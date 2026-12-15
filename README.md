@@ -18,6 +18,8 @@
 
 ## 右侧 AI 助手
 
+三个问答窗口都会随模型生成逐段显示正文。向上滚动可暂停跟随，回到底部后恢复。点“停止回答”会取消本次请求，已收到的片段会标为未完成，不会用于后续追问。检索引用在回答完成并核对图纸版本后可用。模型不支持流式响应时，助手会在收到完整回复后分段显示。
+
 图纸解析、图纸检索和 BOM 物料清单共用右侧 AI 助手。按 Enter 发送，Shift + Enter 换行。点击回答中的图号或文件引用可查看图纸。引用匹配多张图纸时会先筛选候选。可以停止回答或新建对话，这两项操作均不影响后台任务。问答记录只保留在当前页面内存中，刷新页面后仍能查看已保存的任务过程和总结。
 
 - **图纸解析**会在任务开始时显示步骤和输出，完成后给出本页总结。点击“校对结果”可修改字段，切回“AI 问答”可继续追问。问答仅使用当前页的解析信息，包括编辑中的字段。重新解析期间和失败时仅提供本次任务信息。
@@ -119,6 +121,8 @@ Invoke-WebRequest "$base/dwg-to-pdf" -Method Post -Form @{file=$file} -OutFile "
 | `GET /:id/preview`、`GET /:id/result` | 读取运行中任务的预览或已结束任务的待同步结果 |
 | `POST /:id/ack`、`POST /:id/stop` | 确认结果已保存，或停止运行、移出排队中的任务 |
 | `DELETE /drawing/:id` | 删除已结束的图纸任务记录 |
+
+`POST /api/ai/rag-chat` 的 `parsing`、`search`、`bom` 模式均支持 `Accept: application/x-ndjson`。每行是一个 JSON 事件，`status.message` 提示当前阶段，`delta.text` 追加暂存正文。以 `type: "result"` 事件的 `result` 字段为最终答案和引用依据。遇到 `type: "error"` 或连接提前中断，应丢弃未完成内容。未指定此请求头时仍返回普通 JSON。
 
 独立调用 `POST /api/convert/dwg-to-pdf` 和 `POST /api/ai/analyze-drawing` 时，仍可使用 `Accept: application/x-ndjson` 接收流式进度。普通调用仍返回原有 PDF 或 JSON。
 

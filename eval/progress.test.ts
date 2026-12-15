@@ -14,6 +14,7 @@ import {
 } from '../src/lib/progress.ts';
 import { readModelStream } from '../server/model.ts';
 import { Progress } from '../server/progress.ts';
+import { askAssistant } from '../src/lib/chat.ts';
 
 function fragmented(text: string) {
   return new ReadableStream<Uint8Array>({
@@ -29,6 +30,35 @@ test('进度流允许中文字符被分片，兼容 CRLF 和末尾无换行', as
   for await (const line of streamLines(fragmented('{"id":"图框"}\r\n{"id":"明细"}')))
     lines.push(JSON.parse(line).id);
   assert.deepEqual(lines, ['图框', '明细']);
+});
+
+test('问答按 UTF-8 片段拼接，缺少终止事件时拒绝把暂存内容作为最终回答', async (t) => {
+  const partial = '{"type":"delta","text":"齿轮"}\r\n{"type":"delta","text":"装配"}';
+  const responses = [partial + '\n{"type":"result","result":{"answer":"核对完成"}}', partial];
+  t.mock.method(
+    globalThis,
+    'fetch',
+    async () =>
+      new Response(fragmented(responses.shift()!), {
+        headers: { 'Content-Type': PROGRESS_MIME + '; charset=utf-8' },
+      })
+  );
+  const pieces: string[] = [];
+  const ask = () =>
+    askAssistant(
+      'parsing',
+      '图名',
+      [],
+      [],
+      { provider: 'openai_compatible', baseUrl: '', modelName: '', apiKey: '' },
+      new AbortController().signal,
+      (e) => {
+        if (e.type === 'delta') pieces.push(e.text);
+      }
+    );
+  assert.equal(await ask(), '核对完成');
+  assert.deepEqual(pieces, ['齿轮', '装配']);
+  await assert.rejects(ask(), /中断/);
 });
 
 test('只对模型正文计数，并接收独立的用量事件', async () => {

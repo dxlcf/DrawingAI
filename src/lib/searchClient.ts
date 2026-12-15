@@ -1,5 +1,7 @@
 import type { LlmConfig, RagMessage } from '../types/drawing';
 import type { Evidence, SearchAnswer, SearchFilters, SearchReference } from '../types/search';
+import type { ChatListener } from '../types/chat';
+import { requestChat } from './chat';
 
 export interface SearchContext {
   projectId: string;
@@ -35,21 +37,14 @@ export function askSearch(
   query: string,
   messages: RagMessage[],
   llmConfig: LlmConfig,
-  signal: AbortSignal
+  signal: AbortSignal,
+  notify?: ChatListener
 ) {
   const { projectId, filters, reference } = context;
-  return searchApi<SearchAnswer>(
-    '',
-    'ai/rag-chat',
-    {
-      mode: 'search',
-      projectId,
-      filters,
-      reference,
-      query,
-      llmConfig,
-      history: messages.slice(-8).map(({ role, text }) => ({ role, text })),
-    },
-    signal
+  return requestChat<SearchAnswer>(
+    { mode: 'search', projectId, filters, reference, query, llmConfig },
+    messages,
+    signal,
+    notify
   );
 }

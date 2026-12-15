@@ -5,6 +5,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import express from 'express';
 import { DrawingStore } from '../server/drawingStore.ts';
+import { chatHandler } from '../server/chat.ts';
+import { askAssistant } from '../src/lib/chat.ts';
+import { askSearch as askSearchClient } from '../src/lib/searchClient.ts';
+import type { ChatListener } from '../src/types/chat.ts';
 import { askSearch } from '../server/search/agent.ts';
 import { SearchEngine, fuse } from '../server/search/engine.ts';
 import { findPages, infer, filtersFrom } from '../server/search/filters.ts';
@@ -250,7 +254,8 @@ test('失败重试、暂停恢复、同图复用、冷启动重建、模型切�
   index.configure({ ...provider.models, image: 'new-model' });
   await flush();
   assert.equal(
-    [...points.data.values()].filter((p) => p.payload.kind === 'image' && p.payload.model !== 'new-model').length,
+    [...points.data.values()].filter((p) => p.payload.kind === 'image' && p.payload.model !== 'new-model')
+      .length,
     0
   );
   await assert.rejects(engine.search('default', { query: '', reference: ref }, signal), /参考图/);
@@ -310,7 +315,9 @@ test('校对与写入并发，旧引用及时失效，移动和删除撤销全�
   );
   assert.equal(index.status('default').ready, 1);
   assert.equal(db.prepare("SELECT count(*) n FROM search_fts WHERE search_fts MATCH '抛光'").get()?.n, 0);
-  assert.ok([...points.data.values()].every((p) => p.payload.page_id === findPages(db, 'default', [{}])[0].id));
+  assert.ok(
+    [...points.data.values()].every((p) => p.payload.page_id === findPages(db, 'default', [{}])[0].id)
+  );
   await request('/projects/default/move', 'POST', { records: [{ id: 'A', version: 2 }], to: 'other' });
   assert.equal((await engine.search('default', { query: '镀锌' }, signal)).total, 0);
   assert.equal((await engine.search('other', { query: '镀锌' }, signal)).total, 1);
@@ -325,6 +332,148 @@ test('校对与写入并发，旧引用及时失效，移动和删除撤销全�
 });
 
 const llmConfig = { baseUrl: 'https://8.8.8.8/v1', apiKey: 'test', modelName: 'test' };
+
+// Exercise the real HTTP stream and client decoder. Only the upstream model is stubbed.
+async function chatServer(
+  t: TestContext,
+  provider: (body: { stream?: boolean; response_format?: unknown }, signal: AbortSignal) => Response
+) {
+  const { engine, library, add } = setup(t);
+  add(drawing('A'));
+  const app = express();
+  app.use(express.json());
+  app.post('/api/ai/rag-chat', chatHandler(engine, library));
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const fetchHttp = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/ai/rag-chat') return fetchHttp('http://127.0.0.1:' + address.port + url, init);
+    assert.equal(url, llmConfig.baseUrl + '/chat/completions');
+    return provider(JSON.parse(String(init.body)), init.signal!);
+  });
+}
+
+const config = { ...llmConfig, provider: 'openai_compatible' as const };
+const context = { projectId: 'default', filters: {}, onEvidence: () => {} };
+const sse = (data: string) => new TextEncoder().encode('data: ' + data + '\r\n\r\n');
+const delta = (content: string) => sse(JSON.stringify({ choices: [{ delta: { content } }] }));
+
+test(
+  '三个问答窗口均在模型结束前收到正文，检索规划及推理不外发，结束后替换引用',
+  { timeout: 8000 },
+  async (t) => {
+    let upstream: ReadableStreamDefaultController<Uint8Array>;
+    let plans = 0;
+    await chatServer(t, (body) => {
+      if (body.response_format) {
+        assert.ok(!body.stream);
+        const plan = plans++
+          ? { tools: [] }
+          : { tools: ['search_structured'], filters: { number: 'A' }, query: '' };
+        return Response.json({ choices: [{ message: { content: JSON.stringify(plan) } }] });
+      }
+      assert.equal(body.stream, true);
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            upstream = controller;
+            controller.enqueue(sse('{"choices":[{"delta":{"reasoning_content":"内部信息"}}]}'));
+            controller.enqueue(delta('图纸'));
+            // Do not emit another byte until the client has received the first text.
+          },
+        }),
+        { headers: { 'Content-Type': 'text/event-stream' } }
+      );
+    });
+    for (const mode of ['parsing', 'bom', 'search'] as const) {
+      const chunks: string[] = [];
+      const listener: ChatListener = (event) => {
+        if (event.type !== 'delta') return;
+        chunks.push(event.text);
+        if (chunks.length === 1) {
+          upstream.enqueue(delta(mode === 'search' ? '端盖[证据:2]' : '端盖'));
+          upstream.enqueue(sse('[DONE]'));
+          upstream.close();
+        }
+      };
+      if (mode === 'search') {
+        const out = await askSearchClient(context, '查找端盖', [], config, signal, listener);
+        assert.equal(out.answer, '图纸端盖[证据:1]');
+        assert.equal(out.citations[0].drawing, 'A');
+        assert.equal(plans, 2);
+      } else {
+        assert.equal(await askAssistant(mode, '图名', [], [], config, signal, listener), '图纸端盖');
+      }
+      assert.deepEqual(chunks, ['图纸', mode === 'search' ? '端盖[证据:2]' : '端盖']);
+    }
+  }
+);
+
+test('停止回答会中止上游，流中断不能提交半截答案，旧客户端仍收到 JSON', { timeout: 8000 }, async (t) => {
+  let aborted!: () => void;
+  const closed = new Promise<void>((resolve) => {
+    aborted = resolve;
+  });
+  let count = 0;
+  await chatServer(t, (body, upstreamSignal) => {
+    if (!body.stream) return Response.json({ choices: [{ message: { content: '普通答复' } }] });
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(delta('未完成'));
+          if (++count === 1)
+            upstreamSignal.addEventListener('abort', () => {
+              controller.close();
+              aborted();
+            });
+          else controller.close();
+        },
+      }),
+      { headers: { 'Content-Type': 'text/event-stream' } }
+    );
+  });
+  const ctl = new AbortController();
+  await assert.rejects(
+    askAssistant('parsing', '停止', [], [], config, ctl.signal, () => ctl.abort()),
+    { name: 'AbortError' }
+  );
+  await closed;
+  await assert.rejects(askAssistant('bom', '重试', [], [], config, signal), /请求失败|中断/);
+  const plain = await fetch('/api/ai/rag-chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'bom', query: '旧客户端', llmConfig: config }),
+  });
+  assert.deepEqual(await plain.json(), { answer: '普通答复' });
+});
+
+test('本地核验回答也分段传输，模型不支持流式时可回退并正常结束', async (t) => {
+  let calls = 0;
+  await chatServer(t, (body) => {
+    calls++;
+    if (body.stream) return Response.json({ error: { message: 'stream is unsupported' } }, { status: 400 });
+    return Response.json({ choices: [{ message: { content: '兼容\n回复' } }] });
+  });
+  const chunks: string[] = [];
+  const listen: ChatListener = (e) => {
+    if (e.type === 'delta') chunks.push(e.text);
+  };
+  const out = await askSearchClient(context, '哪些图纸有表面处理或防腐要求？', [], config, signal, listen);
+  assert.equal(calls, 0);
+  assert.ok(chunks.length > 1);
+  assert.equal(chunks.join(''), out.answer);
+  assert.equal(out.excerpts?.[0].refs[0], 1);
+  chunks.length = 0;
+  assert.equal(await askAssistant('bom', '兼容', [], [], config, signal, listen), '兼容\n回复');
+  assert.deepEqual(chunks, ['兼容\n', '回复']);
+  assert.equal(calls, 2);
+});
 function model(t: TestContext, outputs: unknown[]) {
   const bodies: string[] = [];
   t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
@@ -336,6 +485,116 @@ function model(t: TestContext, outputs: unknown[]) {
   });
   return bodies;
 }
+test('工艺问题逐图核对原文，遵守项目和材料范围，排除摘要与无关明细', async (t) => {
+  const { add, engine, library } = setup(t);
+  const a = drawing('A');
+  a.extraction.technical_requirements.push('整体酸洗钝化');
+  add(a);
+  const b = drawing('B');
+  b.extraction.technical_requirements = ['外壁涂防锈漆'];
+  add(b);
+  const c = drawing('C');
+  c.extraction.technical_requirements = [];
+  c.extraction.flags.summary = '表面处理';
+  c.extraction.bom_items = [
+    {
+      id: 'r',
+      part_number: 'A',
+      name: '端盖',
+      material: '',
+      unit_weight: '',
+      quantity: 3,
+      seq: '1',
+      notes: '防腐',
+    },
+  ];
+  add(c);
+  add(drawing('D', '316'));
+  add(drawing('E'), 'other');
+  const calls = model(t, []);
+  const ask = (query: string) =>
+    askSearch(
+      engine,
+      'default',
+      () => library.projects.graph('default'),
+      { query, filters: { material: '304' }, llmConfig },
+      signal
+    );
+  const out = await ask('哪些图纸有表面处理或防腐要求？');
+  assert.match(out.answer, /焊缝抛光/);
+  assert.match(out.answer, /外壁涂防锈漆/);
+  assert.doesNotMatch(out.answer, /BOM|\.png/);
+  assert.match(out.answer, /\*\*2 张\*\*/);
+  assert.deepEqual(out.citations.map((e) => e.drawing).sort(), ['A', 'A', 'B']);
+  assert.ok(out.citations.some((e) => e.target === 'tech:1' && e.raw.includes('钝化')));
+  for (const group of out.excerpts!) {
+    for (const ref of group.refs) assert.ok(out.citations[ref - 1].raw.includes(group.text));
+  }
+  const empty = await ask('哪些图纸需要热处理？');
+  assert.match(empty.answer, /未找到/);
+  assert.equal(empty.citations.length, 0);
+  assert.equal(calls.length, 0);
+});
+
+test('工艺摘录按内容合并，同一条原文中的多种要求保留相同引用', async (t) => {
+  const { add, engine, library } = setup(t);
+  for (const id of ['A', 'B']) {
+    const d = drawing(id);
+    d.extraction.technical_requirements = ['内壁抛光。外壁必须防锈。'];
+    add(d);
+  }
+  const out = await askSearch(
+    engine,
+    'default',
+    () => library.projects.graph('default'),
+    { query: '哪些图纸有表面处理或防腐要求？', llmConfig },
+    signal
+  );
+  assert.equal(out.citations.length, 2);
+  assert.equal(out.excerpts?.length, 2);
+  assert.ok(out.excerpts?.every((group) => group.refs.join() === '1,2'));
+  assert.match(out.answer, /外壁必须防锈/);
+});
+
+test('技术问题误选装配图工具时仍查找原文，不直接返回装配清单', async (t) => {
+  const { add, engine, library } = setup(t);
+  add(drawing('A'));
+  const calls = model(t, [
+    { tools: ['query_bom', 'aggregate'], bom: 'assemblies', query: '', filters: { name: '装配图' } },
+    { tools: [] },
+    '端盖的焊缝需抛光。[证据:1]',
+  ]);
+  const out = await askSearch(
+    engine,
+    'default',
+    () => library.projects.graph('default'),
+    { query: '端盖的焊缝有哪些抛光要求？', llmConfig },
+    signal
+  );
+  assert.ok(calls.at(-1)?.includes('焊缝抛光'));
+  assert.ok(!out.steps.some((s) => s.tool === 'query_bom'));
+  assert.equal(out.citations[0].target, 'tech:0');
+});
+
+test('材料统计按图纸数量排序，保留未填写项与原始规格引用', async (t) => {
+  const { add, engine, library } = setup(t);
+  add(drawing('A'));
+  add(drawing('B'));
+  add(drawing('C', ''));
+  const calls = model(t, []);
+  const out = await askSearch(
+    engine,
+    'default',
+    () => library.projects.graph('default'),
+    { query: '按材料统计项目中的图纸数量', llmConfig },
+    signal
+  );
+  assert.match(out.answer, /共 3 张/);
+  assert.match(out.answer, /304-2B δ3 \| 2 张.*\n\| 未填写 \| 1 张/);
+  assert.equal(out.citations[0].source, 'title_block.material');
+  assert.equal(calls.length, 0);
+});
+
 test('Agent 按筛选全集统计牌号，引用原始规格，不把项目内容发给规划器', async (t) => {
   const { add, engine, library } = setup(t);
   for (let i = 0; i < 34; i++) add(drawing('A' + i, i % 2 ? '304' : '304-2B δ3'));
@@ -361,7 +620,16 @@ test('Agent 核对引用、补查不超过两轮，多级 BOM 按实际用量计
   const a = drawing('A'),
     b = drawing('B');
   a.extraction.bom_items = [
-    { id: 'row', part_number: 'B', name: '端盖', material: '', unit_weight: '', quantity: 3, seq: '1', notes: '' },
+    {
+      id: 'row',
+      part_number: 'B',
+      name: '端盖',
+      material: '',
+      unit_weight: '',
+      quantity: 3,
+      seq: '1',
+      notes: '',
+    },
   ];
   add(a);
   add(b);
