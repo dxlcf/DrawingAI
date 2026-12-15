@@ -13,9 +13,11 @@ import {
   type DwgLWPolylineEntity,
   type DwgPolyline2dEntity,
 } from '@mlightcad/libredwg-web';
+import type { Box2D } from '../src/types/drawing.ts';
+import { pad, union, validBox } from '../src/lib/pageGeometry.ts';
 
 type Point = { x: number; y: number };
-export type Mark = Point & { text: string; tag?: string; block?: string; left?: boolean; dimensionType?: number };
+export type Mark = Point & { text: string; tag?: string; block?: string; left?: boolean; dimensionType?: number; box_2d?: Box2D };
 export type PartsRow = [string, string, string, string, string, string, string, string];
 export interface CadPage {
   sheet: string;
@@ -130,6 +132,27 @@ function frame(db: DwgDatabase) {
   return { sheet: '', origin, w: end.x - origin.x, h: end.y - origin.y };
 }
 
+// The dimension definition point can sit on the line. The displayed MTEXT
+// carries its own attachment point, direction and measured extents in WCS.
+export function mtextBox(
+  t: Pick<DwgMTextEntity, 'insertionPoint' | 'direction' | 'attachmentPoint' | 'extentsWidth' | 'extentsHeight' | 'rotation'>,
+  { origin, w, h }: { origin: Point; w: number; h: number }
+) {
+  const { extentsWidth: width, extentsHeight: height, insertionPoint: p, attachmentPoint: anchor } = t;
+  if (!(p && width > 0 && height > 0 && anchor >= 1 && anchor <= 9)) return;
+  const angle = t.direction?.x || t.direction?.y ? Math.atan2(t.direction.y, t.direction.x) : t.rotation || 0;
+  const u = Math.cos(angle), v = Math.sin(angle);
+  const dx = (1 - (anchor - 1) % 3) * width / 2;
+  const dy = (Math.floor((anchor - 1) / 3) - 1) * height / 2;
+  const cx = p.x + u * dx - v * dy - origin.x;
+  const cy = h - (p.y + v * dx + u * dy - origin.y);
+  const halfX = (Math.abs(u) * width + Math.abs(v) * height) / 2;
+  const halfY = (Math.abs(v) * width + Math.abs(u) * height) / 2;
+  const box = pad([Math.floor((cy - halfY) * 1000 / h), Math.floor((cx - halfX) * 1000 / w),
+    Math.ceil((cy + halfY) * 1000 / h), Math.ceil((cx + halfX) * 1000 / w)], 2);
+  if (validBox(box)) return box;
+}
+
 function pageFromDatabase(db: DwgDatabase): CadPage {
   const { origin, w, h, sheet } = frame(db);
   const hidden = new Set(db.tables.LAYER.entries.filter((l) => l.off || l.frozen).map((l) => l.name));
@@ -160,7 +183,8 @@ function pageFromDatabase(db: DwgDatabase): CadPage {
       mark(((t.halign || t.valign) && t.endPoint) || t.startPoint, t.text, texts);
     } else if (e.type === 'MTEXT') {
       const t = e as DwgMTextEntity;
-      mark(t.insertionPoint, t.text, texts, undefined, undefined, t.attachmentPoint % 3 === 1);
+      const entry = mark(t.insertionPoint, t.text, texts, undefined, undefined, t.attachmentPoint % 3 === 1);
+      if (entry) entry.box_2d = mtextBox(t, { origin, w, h });
     } else if (e.type === 'ATTRIB' || e.type === 'ATTDEF') {
       const a = e as DwgAttribEntity | DwgAttdefEntity;
       if (a.flags & 1) continue; // invisible attributes can contain obsolete component data
@@ -172,16 +196,23 @@ function pageFromDatabase(db: DwgDatabase): CadPage {
       mark(((t.halign || t.valign) && t.endPoint) || t.startPoint, value, arr, tag, e.ownerBlockRecordSoftId);
     } else if (e.type === 'DIMENSION') {
       const d = e as DwgDimensionEntityCommon;
-      const display = blocks
-        .get(d.name)
-        ?.entities.filter((v) => v.type === 'MTEXT' || v.type === 'TEXT')
-        .map((v) => (v as DwgTextEntity).text)
-        .join(' ');
+      const runs = blocks.get(d.name)?.entities.filter(
+        (v): v is DwgMTextEntity | DwgTextEntity => v.type === 'MTEXT' || v.type === 'TEXT'
+      ) ?? [];
+      const display = runs.map(v => v.text).join(' ');
       // Use the formatted label, including any explicit overrides and tolerances.
       const value = display || d.text;
       if (value && !value.includes('<>')) {
         const label = mark(d.textPoint, value, dimensions);
-        if (label && Number.isInteger(d.dimensionType)) label.dimensionType = d.dimensionType & 15;
+        if (!label) continue;
+        if (Number.isInteger(d.dimensionType)) label.dimensionType = d.dimensionType & 15;
+        const boxes = runs.map(v => v.type === 'MTEXT' ? mtextBox(v, { origin, w, h }) : undefined);
+        if (boxes.length && boxes.every(validBox)) {
+          const box = boxes.reduce(union);
+          // Ignore block-local coordinates that were not placed on the sheet.
+          if (Math.abs(box[0] + box[2] - 2 * label.y) < 100 && Math.abs(box[1] + box[3] - 2 * label.x) < 100)
+            label.box_2d = box;
+        }
       }
     }
   }

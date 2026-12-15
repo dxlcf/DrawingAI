@@ -11,6 +11,7 @@ import express from 'express';
 import { createCanvas } from '@napi-rs/canvas';
 import { jsPDF } from 'jspdf';
 import { prepareDrawing, type Analyze } from '../server/prepare.ts';
+import { analyzeBaseline } from '../server/extraction.ts';
 import { callOpenAiCompatibleChat, ModelError } from '../server/model.ts';
 import { Progress } from '../server/progress.ts';
 import { mountParseTasks } from '../server/taskRoutes.ts';
@@ -341,8 +342,10 @@ test('后端从 PDF 指定页、DXF 和配对文件生成模型输入', async (t
   const root = await mkdtemp(join(tmpdir(), 'drawingai-render-'));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));
   const pdf = new jsPDF({ format: [60, 60] });
+  pdf.text('Page 1', 5, 10);
   pdf.addPage();
   pdf.text('Page 2', 5, 10);
+  pdf.text('50,10', 35, 45, { angle: 90 });
   const file = join(root, 'drawing');
   await writeFile(file, new Uint8Array(pdf.output('arraybuffer')));
   const output = await prepareDrawing({
@@ -351,6 +354,27 @@ test('后端从 PDF 指定页、DXF 和配对文件生成模型输入', async (t
   assert.equal(output.data.pageCount, 2);
   assert.equal(output.data.activePage, 2);
   assert.match(output.analysis.imageBase64, /^data:image\/png;base64,/);
+  assert.ok(!('geometry' in output.data));
+  const { geometry } = output.analysis;
+  assert.ok(geometry);
+  assert.deepEqual(geometry.texts.map(t => t.text), ['Page 2', '50,10']);
+  const [top, left, bottom, right] = geometry.texts[1].box;
+  assert.ok(top < 600 && left > 480 && right < 620 && bottom >= 750 && bottom - top > right - left);
+  const provider = t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    const prompt = JSON.parse(String(init.body)).messages[1].content[0].text;
+    assert.match(prompt, /50,10/);
+    assert.doesNotMatch(prompt, /Page 1/);
+    const content = JSON.stringify({ semantic_dimensions: [{
+      value: '50,10', numeric_value: 5010, box_2d: [480, 560, 530, 630], pdf_ref: 1,
+    }] });
+    return Response.json({ choices: [{ message: { content } }] });
+  });
+  const aligned = await analyzeBaseline({ geometry, imageDataUrl: output.analysis.imageBase64 },
+    { baseUrl: 'https://192.0.2.1/v1', apiKey: 'test-only', modelName: 'test' });
+  assert.equal(provider.mock.callCount(), 1);
+  assert.deepEqual(aligned.semantic_dimensions[0].box_2d, geometry.texts[1].box);
+  assert.equal(aligned.semantic_dimensions[0].numeric_value, 50.1);
+  provider.mock.restore();
 
   await writeFile(file, ['0','SECTION','2','ENTITIES','0','LINE','10','1','20','2','11','9','21','8',
     '0','TEXT','10','1','20','2','40','1','1','A-01','0','ENDSEC','0','EOF'].join('\n'));
@@ -366,6 +390,7 @@ test('后端从 PDF 指定页、DXF 和配对文件生成模型输入', async (t
   }, new Progress());
   assert.equal(pair.analysis.dwgBase64, Buffer.from('AC1024').toString('base64'));
   assert.ok(pair.data.thumbnailDataUrl);
+  assert.deepEqual(pair.analysis.geometry?.texts, []);
 });
 
 test('共享库持久化原件与结果，无浏览器确认也可重启读取，拒绝过期校对和重复迁移', async (t) => {

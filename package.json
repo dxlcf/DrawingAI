@@ -10,7 +10,7 @@
     "eval:run": "tsx eval/run.ts",
     "eval:score": "tsx eval/score.ts",
     "eval:review": "tsx eval/review.ts",
-    "test": "node --import tsx --test eval/regression.test.ts eval/progress.test.ts eval/drawingLibrary.test.ts eval/taskQueue.test.ts eval/bom.test.ts eval/search.test.ts",
+    "test": "node --import tsx --test eval/regression.test.ts eval/positioning.test.ts eval/progress.test.ts eval/drawingLibrary.test.ts eval/taskQueue.test.ts eval/bom.test.ts eval/search.test.ts",
     "dev": "tsx server.ts",
     "start": "node server.ts",
     "build": "vite build",

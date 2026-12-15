@@ -1,5 +1,5 @@
 import type { BomItem, SemanticDimension } from '../types/drawing.ts';
-import { canonical, materialParts } from './searchValues.ts';
+import { canonical, materialParts, measurementText } from './searchValues.ts';
 
 // A sheet may put δ in the material field while its parent puts δ in the notes.
 export function compareMaterial(item: Pick<BomItem, 'material' | 'name' | 'notes'>, child: string) {
@@ -34,7 +34,7 @@ export function sheetMeasures(dims: Omit<SemanticDimension, 'id' | 'box_2d'>[]) 
     if (d.category !== '尺寸' || d.confidence < 0.7 || (d.unit && !/^mm$/i.test(d.unit))) continue;
     const raw = d.value,
       label = d.semantic_key;
-    const text = canonical(raw);
+    const text = measurementText(raw);
     const pipe = text.match(/^Φ(\d+(?:\.\d+)?)[*×X](\d+(?:\.\d+)?)$/);
     if (pipe) {
       result.push(

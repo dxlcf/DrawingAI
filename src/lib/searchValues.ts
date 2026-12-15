@@ -22,8 +22,24 @@ export function dimensionUnit(value: string) {
     .replace(/^mm$/i, 'mm');
 }
 
+// Interpret the decimal separator only in measurements. A drawing number,
+// material code or other free text must not be changed by this conversion.
+export function measurementText(value: string) {
+  return canonical(value).replace(/(\d),(?=\d)/g, '$1.');
+}
+
+export function dimensionNumber(value: string) {
+  // Keep whitespace between the nominal value and an unsigned deviation.
+  const text = value.normalize('NFKC').toUpperCase().replace(/[Ø∅⌀]/g, 'Φ')
+    .replace(/[‐‑‒–—−]/g, '-').replace(/(\d),(?=\d)/g, '$1.');
+  const main = text.match(/(?:Φ|RA?)\s*(\d+(?:\.\d+)?)/) || text.match(/-?\d+(?:\.\d+)?/);
+  if (!main) return null;
+  const n = Number(main[1] ?? main[0]);
+  return Number.isFinite(n) ? n : null;
+}
+
 export function dimensionParts(d: SemanticDimension) {
-  const raw = canonical(d.value);
+  const raw = measurementText(d.value);
   const description = canonical(d.semantic_key);
   const quantity = raw.match(/^(\d+)[×X*‐-](?=Φ)/)?.[1];
   const main = raw.match(/(Φ|RA|R)(\d+(?:\.\d+)?)/);

@@ -212,11 +212,11 @@ export function projectContent(r: DrawingRecord, pageId: string, cad: Mark[]) {
   ];
   const residual: string[] = [],
     residualIds: string[] = [];
-  marks.forEach(({ text, x, y }, i) => {
+  marks.forEach(({ text, x, y, box_2d }, i) => {
     const v = canonical(text);
     if (!v || seen.has(v)) return;
     seen.add(v);
-    const ref = item('cad[' + i + ']', '', 'CAD 原文', text, [
+    const ref = item('cad[' + i + ']', '', 'CAD 原文', text, box_2d ?? [
       Math.max(0, y - 8),
       Math.max(0, x - 24),
       Math.min(1000, y + 8),

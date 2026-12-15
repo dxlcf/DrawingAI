@@ -1,6 +1,9 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import UTIF from 'utif';
+import type { DrawingRecord } from '../types/drawing';
+import { pageGeometry, pdfAnchors, type TextAnchor } from './pageGeometry';
+import { alignDrawing } from './alignDrawing';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -40,6 +43,35 @@ export async function renderStoredPage(pdfBase64: string, number: number) {
   } finally {
     void pdfDoc.loadingTask.destroy();
   }
+}
+
+// Reuse the saved page image so opening a legacy result never changes the
+// preview, calls a model, or writes to the shared library.
+export async function alignStoredPage(record: DrawingRecord) {
+  const image = new Image();
+  image.src = record.imageDataUrl;
+  await image.decode();
+  const scale = Math.min(1, 2000 / Math.max(image.width, image.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(image.width * scale));
+  canvas.height = Math.max(1, Math.round(image.height * scale));
+  const ctx = canvas.getContext('2d')!;
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+  let texts: TextAnchor[] = [];
+  if (record.pdfBase64) {
+    const { pdfDoc } = await loadPdfFromBytes(base64ToUint8Array(record.pdfBase64));
+    try {
+      const page = await pdfDoc.getPage(record.activePage ?? 1);
+      const raw = page.getViewport({ scale: 1 });
+      const viewport = page.getViewport({ scale: Math.min(image.width / raw.width, image.height / raw.height) });
+      if (Math.abs(viewport.height - image.height) > 2 || Math.abs(viewport.width - image.width) > 2) return record;
+      texts = pdfAnchors(await page.getTextContent(), viewport.transform, image.width, image.height);
+    } finally {
+      await pdfDoc.loadingTask.destroy();
+    }
+  }
+  const geometry = pageGeometry(ctx.getImageData(0, 0, canvas.width, canvas.height), texts);
+  return { ...record, extraction: alignDrawing(record.extraction, geometry) };
 }
 
 export async function renderPdfPageToDataUrl(

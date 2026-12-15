@@ -5,6 +5,7 @@ import type { PageData, TaskInfo } from './parseQueue';
 import type { ParseTrace } from './progress';
 import { fetchPage, submitTasks } from './taskClient';
 import { useBackendQueue } from './useBackendQueue';
+import { alignStoredPage } from './pdfPipeline';
 
 export function useParsing(
   drawings: DrawingRecord[],
@@ -60,12 +61,23 @@ export function useParsing(
   const running = !!current;
   const queued = id ? waiting.get(id) : undefined;
   const saved = id ? byId.get(id) : undefined;
+  const [aligned, setAligned] = useState<{ source: DrawingRecord; result: DrawingRecord }>();
+  const legacy = !running && !queued && !draft && saved?.resultStatus === 'parsed' &&
+    !saved.extraction.positioningVersion && saved.imageDataUrl ? saved : undefined;
+  useEffect(() => {
+    if (!legacy) return;
+    let disposed = false;
+    alignStoredPage(legacy).then(result => {
+      if (!disposed) setAligned({ source: legacy, result });
+    }).catch(() => { /* Keep the original boxes if a legacy preview cannot be read. */ });
+    return () => { disposed = true; };
+  }, [legacy]);
   const record = useMemo(() => {
     if (draft) return draft;
     if (current && saved && preview?.job === current.id) return { ...saved, ...preview.data };
     if (current && saved && current.trace?.page !== (saved.activePage ?? 1)) return { ...saved, imageDataUrl: '' };
-    return saved;
-  }, [draft, current?.id, current?.trace?.page, preview, saved]);
+    return aligned && aligned.source === legacy ? aligned.result : saved;
+  }, [draft, current?.id, current?.trace?.page, preview, saved, aligned, legacy]);
   const progress = running ? current.trace : !queued && record?.lastAttempt !== closed ? record?.lastAttempt : undefined;
   const dirty = !!draft;
   const locked = (key: string) => active.has(key) || waiting.has(key) || submitting.includes(key) ||

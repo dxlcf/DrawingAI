@@ -1,15 +1,17 @@
 import { readFile } from 'node:fs/promises';
-import { createCanvas, loadImage, type Canvas } from '@napi-rs/canvas';
+import { createCanvas, loadImage, type Canvas, type Image } from '@napi-rs/canvas';
 import UTIF from 'utif';
 import { convertDxfToPdf } from '../src/lib/dxfToPdf.ts';
 import { formatBytes, type StepId } from '../src/lib/progress.ts';
 import type { PageData, TaskInput } from '../src/lib/parseQueue.ts';
+import { pageGeometry, pdfAnchors, type PageGeometry, type TextAnchor } from '../src/lib/pageGeometry.ts';
 import type { AppSettings, DrawingExtractionResult } from '../src/types/drawing.ts';
 import { CadError, convertDwg } from './cad.ts';
 import { type CustomLlmConfig } from './model.ts';
 import { Progress } from './progress.ts';
 
 export interface AnalysisInput {
+  geometry?: PageGeometry;
   imageBase64: string;
   mimeType?: string;
   dwgBase64?: string;
@@ -57,7 +59,12 @@ async function renderPdf(bytes: Buffer, number: number, edge: number, signal: Ab
     } finally {
       signal.removeEventListener('abort', cancel);
     }
-    return { canvas, pageCount: pdf.numPages };
+    signal.throwIfAborted();
+    // A damaged or missing text layer must never prevent a visual parse.
+    const texts = await page.getTextContent()
+      .then(content => pdfAnchors(content, viewport.transform, canvas.width, canvas.height))
+      .catch(() => []);
+    return { canvas, pageCount: pdf.numPages, texts };
   } finally {
     await task.destroy();
   }
@@ -89,6 +96,26 @@ function thumbnail(canvas: Canvas) {
   ctx.fillRect(0, 0, thumb.width, thumb.height);
   ctx.drawImage(canvas, 0, 0, thumb.width, thumb.height);
   return thumb.toDataURL('image/jpeg', 0.84);
+}
+
+function geometryFor(canvas: Canvas | Image, texts?: TextAnchor[]) {
+  const scale = Math.min(1, 2000 / Math.max(canvas.width, canvas.height));
+  const sample = scale === 1 && 'getContext' in canvas ? canvas :
+    createCanvas(Math.max(1, Math.round(canvas.width * scale)), Math.max(1, Math.round(canvas.height * scale)));
+  const ctx = sample.getContext('2d');
+  if (sample !== canvas) ctx.drawImage(canvas, 0, 0, sample.width, sample.height);
+  return pageGeometry(ctx.getImageData(0, 0, sample.width, sample.height), texts);
+}
+
+// The standalone API and offline paired-DWG evaluator receive only a rendered
+// image. Decode local bytes, never fetch a user-supplied URL.
+export async function imageGeometry(url: string) {
+  if (!/^data:image\/(?:png|jpeg|webp);base64,/i.test(url)) return;
+  try {
+    return geometryFor(await loadImage(Buffer.from(url.slice(url.indexOf(',') + 1), 'base64')));
+  } catch {
+    return undefined;
+  }
 }
 
 function pageImages(canvas: Canvas, pageCount: number) {
@@ -150,17 +177,18 @@ export async function prepareDrawing(item: WorkItem, progress: Progress) {
     dxfTextContext = result.dxfTextContext;
     dxfTextCount = result.textEntityCount;
   }
-  const rendered = await progress.run('preview', '生成第 ' + page + ' 页预览', async () => {
+  const { rendered, geometry } = await progress.run('preview', '生成第 ' + page + ' 页预览', async () => {
     try {
-      const { canvas, pageCount } = pdf
+      const { canvas, pageCount, texts } = pdf
         ? await renderPdf(pdf, page, format === 'dwg' ? 2400 : 1800, progress.signal)
-        : { canvas: await renderImage(png ?? source, format === 'image' ? fileName : 'page.png'), pageCount: 1 };
+        : { canvas: await renderImage(png ?? source, format === 'image' ? fileName : 'page.png'), pageCount: 1, texts: [] };
       progress.signal.throwIfAborted();
-      return pageImages(canvas, pageCount);
+      return { rendered: pageImages(canvas, pageCount), geometry: geometryFor(canvas, texts) };
     } catch {
       throw new CadError(422, '无法生成图纸预览，请检查文件和页码。');
     }
-  }, (r) => '第 ' + page + ' / ' + r.pageCount + ' 页');
+  }, (r) => '第 ' + page + ' / ' + r.rendered.pageCount + ' 页' +
+      (r.geometry.texts.length ? ' · ' + r.geometry.texts.length + ' 处 PDF 文字' : ''));
   const data: PageData = {
     ...rendered, activePage: page, pdfBase64: pdf?.toString('base64'), dxfTextContext, dxfTextCount,
   };
@@ -168,7 +196,7 @@ export async function prepareDrawing(item: WorkItem, progress: Progress) {
   const analysis: AnalysisInput = {
     imageBase64: data.imageDataUrl, mimeType: 'image/png', fileName, pageNumber: page,
     dwgBase64: dwg ? source.toString('base64') : undefined,
-    dxfTextContext, llmConfig: settings.llm,
+    dxfTextContext, llmConfig: settings.llm, geometry,
   };
   return { data, analysis };
 }

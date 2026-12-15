@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { dimensionNumber } from '../lib/searchValues';
 import {
   Plus,
   Trash2,
@@ -70,10 +71,7 @@ function extractNumericFromValue(val: string, category: DimensionCategory): numb
   if (category === '视图标识' || category === '引线注释' || category === '基准') {
     return null;
   }
-  const match = val.match(/-?\d+(?:\.\d+)?/);
-  if (!match) return null;
-  const num = Number(match[0]);
-  return Number.isFinite(num) ? num : null;
+  return dimensionNumber(val);
 }
 
 export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
@@ -100,9 +98,14 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
     process_and_precision_flags: '',
   });
   const [addDimCategory, setAddDimCategory] = useState<DimensionCategory>('尺寸');
+  const selectedDimension = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!scrollRequest) return;
+    if (scrollRequest.section === 'dimensions' && selectedDimension.current) {
+      selectedDimension.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      return;
+    }
     const el = sectionRefs.current[scrollRequest.section];
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -476,6 +479,7 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
                             return (
                               <div
                                 key={dim.id}
+                                ref={isSelected ? selectedDimension : undefined}
                                 onClick={() => onSelectId(dim.id)}
                                 onMouseEnter={() => onHoverId(dim.id)}
                                 onMouseLeave={() => onHoverId(null)}

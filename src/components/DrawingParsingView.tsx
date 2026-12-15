@@ -4,9 +4,11 @@ import {
   ListChecks, MessageSquare, PanelLeftOpen, RefreshCw, Save, X,
 } from 'lucide-react';
 import type {
-  Box2D, DrawingExtractionResult, DrawingRecord, HighlightTarget, LayoutRegion, LayoutRegionType,
+  DrawingExtractionResult, DrawingRecord, HighlightTarget, LayoutRegionType,
 } from '../types/drawing';
 import { hasResult } from '../lib/drawingLibrary';
+import { findEnclosingRegion } from '../lib/alignDrawing';
+import { validBox as isValidBox } from '../lib/pageGeometry';
 import { useDrawingPage } from '../lib/useDrawingPage';
 import type { ParsingSession } from '../lib/useParsing';
 import { TraceButton, PreparingDrawing } from './ParseProgress';
@@ -41,76 +43,6 @@ function regionTypeToSection(regionType?: LayoutRegionType): InspectorSectionId 
     default:
       return 'dimensions';
   }
-}
-
-function isValidBox(box?: Box2D): box is Box2D {
-  return Boolean(box && box[2] > box[0] && box[3] > box[1]);
-}
-
-// Find enclosing macro LayoutRegion for any exact box_2d (prefers matching region types)
-function findEnclosingRegion(
-  box: Box2D | undefined,
-  regions: LayoutRegion[],
-  preferredTypes?: LayoutRegionType[]
-): LayoutRegion | undefined {
-  if (!isValidBox(box) || regions.length === 0) return undefined;
-  const cx = (box[1] + box[3]) / 2;
-  const cy = (box[0] + box[2]) / 2;
-
-  const candidates =
-    preferredTypes && preferredTypes.length > 0
-      ? regions.filter((r) => preferredTypes.includes(r.region_type) && isValidBox(r.box_2d))
-      : regions.filter((r) => isValidBox(r.box_2d));
-
-  const searchList = candidates.length > 0 ? candidates : regions.filter((r) => isValidBox(r.box_2d));
-
-  // 1. Direct center containment (pick smallest enclosing region)
-  let bestContain: LayoutRegion | undefined;
-  let bestContainArea = Infinity;
-  for (const r of searchList) {
-    const [ry1, rx1, ry2, rx2] = r.box_2d;
-    if (cx >= rx1 - 12 && cx <= rx2 + 12 && cy >= ry1 - 12 && cy <= ry2 + 12) {
-      const area = (rx2 - rx1) * (ry2 - ry1);
-      if (area < bestContainArea) {
-        bestContainArea = area;
-        bestContain = r;
-      }
-    }
-  }
-  if (bestContain) return bestContain;
-
-  // 2. Fallback: maximum intersection area
-  let bestOverlap: LayoutRegion | undefined;
-  let maxOverlap = 0;
-  for (const r of searchList) {
-    const [ry1, rx1, ry2, rx2] = r.box_2d;
-    const iw = Math.max(0, Math.min(box[3], rx2) - Math.max(box[1], rx1));
-    const ih = Math.max(0, Math.min(box[2], ry2) - Math.max(box[0], ry1));
-    const overlap = iw * ih;
-    if (overlap > maxOverlap) {
-      maxOverlap = overlap;
-      bestOverlap = r;
-    }
-  }
-  if (bestOverlap) return bestOverlap;
-
-  // 3. Nearest preferred region by center distance
-  if (preferredTypes && candidates.length > 0) {
-    let nearest = candidates[0];
-    let minDist = Infinity;
-    for (const r of candidates) {
-      const rcx = (r.box_2d[1] + r.box_2d[3]) / 2;
-      const rcy = (r.box_2d[0] + r.box_2d[2]) / 2;
-      const d = Math.hypot(cx - rcx, cy - rcy);
-      if (d < minDist) {
-        minDist = d;
-        nearest = r;
-      }
-    }
-    return nearest;
-  }
-
-  return undefined;
 }
 
 // Resolve any item id (dimension, text, table, layout, title:field, bom:id, tech:idx) into a dual-level HighlightTarget
@@ -178,13 +110,13 @@ function resolveHighlightById(
   const dim = ex.semantic_dimensions.find((d) => d.id === id);
   if (dim) {
     const parentRegion = findEnclosingRegion(dim.box_2d, regions, ['视图区']);
-    if (!isValidBox(dim.box_2d) && !parentRegion) return null;
+    if (!isValidBox(dim.box_2d)) return null;
     return {
       kind: 'dimension',
       id: dim.id,
       label: dim.semantic_key || dim.category,
       value: dim.value,
-      box_2d: isValidBox(dim.box_2d) ? dim.box_2d : parentRegion!.box_2d,
+      box_2d: dim.box_2d,
       confidence: dim.confidence,
       category: dim.category,
       parentRegion,
@@ -195,13 +127,13 @@ function resolveHighlightById(
   const txt = ex.standalone_texts.find((t) => t.id === id);
   if (txt) {
     const parentRegion = findEnclosingRegion(txt.box_2d, regions, ['独立说明区', '技术要求区']);
-    if (!isValidBox(txt.box_2d) && !parentRegion) return null;
+    if (!isValidBox(txt.box_2d)) return null;
     return {
       kind: 'text',
       id: txt.id,
       label: txt.type || '独立说明',
       value: txt.text,
-      box_2d: isValidBox(txt.box_2d) ? txt.box_2d : parentRegion!.box_2d,
+      box_2d: txt.box_2d,
       parentRegion,
     };
   }

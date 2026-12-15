@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { validBox as isValidBox } from '../lib/pageGeometry';
 import {
   ZoomIn,
   ZoomOut,
@@ -105,6 +106,24 @@ function boxesNearlyEqual(a?: Box2D, b?: Box2D): boolean {
   );
 }
 
+// Keep the label out of the drawing, particularly on narrow views where a
+// single badge can completely cover the dimension printed at the top.
+function labelPosition([top, left, bottom, right]: Box2D): React.CSSProperties {
+  return {
+    ...(left > 650 ? { right: (1000 - right) / 10 + '%' } : { left: left / 10 + '%' }),
+    ...(top >= 40 ? { top: top / 10 + '%', transform: 'translateY(-100%)' }
+      : { top: Math.min(bottom, 960) / 10 + '%' }),
+    maxWidth: Math.min(48, Math.max(12, (right - left) / 10)) + '%',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+  };
+}
+
+function regionCaption({ box_2d, region_type, label }: LayoutRegion) {
+  if (box_2d[3] - box_2d[1] < 180) return label.split(/[（(]/)[0].trim() || label;
+  return region_type === label ? label : region_type + ' · ' + label;
+}
+
 export const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
   previewOnly,
   imageDataUrl,
@@ -173,12 +192,6 @@ export const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
   const handleReset = () => {
     setScale(1);
     setOffset({ x: 0, y: 0 });
-  };
-
-  const isValidBox = (box?: Box2D): box is Box2D => {
-    if (!box) return false;
-    const [ymin, xmin, ymax, xmax] = box;
-    return ymax > ymin && xmax > xmin;
   };
 
   const isLayoutOverlayVisible = showLayoutLayer || layoutMenuOpen;
@@ -619,6 +632,9 @@ export const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
                 standaloneTexts.map((txt) => {
                   if (!isValidBox(txt.box_2d)) return null;
                   const [ymin, xmin, ymax, xmax] = txt.box_2d;
+                  // An old result can represent all four frame scales with a
+                  // page-sized rectangle. It must not intercept dimension clicks.
+                  if (ymax - ymin > 850 && xmax - xmin > 850) return null;
                   const isActive = activeHighlight?.id === txt.id || selectedId === txt.id;
                   return (
                     <rect
@@ -694,13 +710,10 @@ export const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
                 return (
                   <div
                     key={`lbl-${reg.id}`}
-                    style={{
-                      left: `${reg.box_2d[1] / 10}%`,
-                      top: `${reg.box_2d[0] / 10}%`,
-                    }}
+                    style={labelPosition(reg.box_2d)}
                     className={`absolute pointer-events-none px-1.5 py-0.5 rounded-br text-[10px] font-medium text-white/95 leading-none whitespace-nowrap ${style.badgeBg} opacity-85`}
                   >
-                    {reg.region_type} · {reg.label}
+                    {regionCaption(reg)}
                   </div>
                 );
               })}
@@ -708,15 +721,12 @@ export const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
             {/* Enclosing Parent Region Badge (shown whenever a specific raw-drawing item is clicked/hovered) */}
             {enclosingParent && !isLayoutOverlayVisible && (
               <div
-                style={{
-                  left: `${enclosingParent.box_2d[1] / 10}%`,
-                  top: `${enclosingParent.box_2d[0] / 10}%`,
-                }}
+                style={labelPosition(enclosingParent.box_2d)}
                 className={`absolute z-10 pointer-events-none px-1.5 py-0.5 rounded-br text-[10px] font-medium text-white leading-none whitespace-nowrap shadow-xs ${
                   (LAYOUT_STYLES[enclosingParent.region_type] || LAYOUT_STYLES['视图区']).badgeBg
                 }`}
               >
-                {enclosingParent.region_type} · {enclosingParent.label}
+                {regionCaption(enclosingParent)}
               </div>
             )}
 
@@ -726,10 +736,7 @@ export const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
               !isLayoutOverlayVisible &&
               isValidBox(activeHighlight.box_2d) && (
                 <div
-                  style={{
-                    left: `${activeHighlight.box_2d[1] / 10}%`,
-                    top: `${activeHighlight.box_2d[0] / 10}%`,
-                  }}
+                  style={labelPosition(activeHighlight.box_2d)}
                   className={`absolute z-10 pointer-events-none px-1.5 py-0.5 rounded-br text-[10px] font-medium text-white leading-none whitespace-nowrap shadow-xs ${
                     (
                       LAYOUT_STYLES[activeHighlight.parentRegion.region_type] ||
@@ -737,7 +744,7 @@ export const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
                     ).badgeBg
                   }`}
                 >
-                  {activeHighlight.parentRegion.region_type} · {activeHighlight.parentRegion.label}
+                  {regionCaption(activeHighlight.parentRegion)}
                 </div>
               )}
 
@@ -753,13 +760,13 @@ export const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
                 }}
                 className={`absolute z-20 pointer-events-none px-2.5 py-1 rounded shadow-md text-xs max-w-[86%] flex items-center gap-1.5 text-white ${highlightColor.badge}`}
               >
-                <span className="font-medium truncate shrink-0 max-w-[50%]">{activeHighlight.label}</span>
+                <span className="font-medium truncate">{activeHighlight.label}</span>
                 {activeHighlight.value && (
                   <>
                     <span aria-hidden="true" className="opacity-65">
                       :
                     </span>
-                    <span className="font-mono font-semibold truncate">{activeHighlight.value}</span>
+                    <span className="font-mono font-semibold truncate shrink-0 max-w-[60%]">{activeHighlight.value}</span>
                   </>
                 )}
               </div>
