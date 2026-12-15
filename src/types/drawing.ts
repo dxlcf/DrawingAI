@@ -19,6 +19,14 @@ export interface TitleBlock {
   sheet_size: string;
   projection_method?: string;
   general_tolerance?: string;
+  logo_text?: string;
+  logo_symbol?: string;
+  equipment_name?: string;
+  weight?: string;
+  release_date?: string;
+  drawing_type?: string;
+  unit?: string;
+  sheet_number?: string;
 }
 
 export interface BomItem {
@@ -69,6 +77,7 @@ export interface DrawingFlags {
 
 export type LayoutRegionType =
   | '标题栏'
+  | '企业徽标'
   | '明细栏'
   | '工程附表'
   | '技术要求区'

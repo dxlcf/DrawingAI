@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Box2D, DrawingRecord } from '../../src/types/drawing.ts';
 import { canonical, dimensionParts } from '../../src/lib/searchValues.ts';
+import { isLogoField, isLogoRegion, titleKeys, titleLabels } from '../../src/lib/titleFields.ts';
 export { canonical, dimensionParts, materialParts } from '../../src/lib/searchValues.ts';
 import type { Evidence } from '../../src/types/search.ts';
 import type { Mark } from '../dwg.ts';
@@ -73,22 +74,11 @@ export function projectContent(r: DrawingRecord, pageId: string, cad: Mark[]) {
   }
   const regions = e.layout_regions || [];
   const regionBox = (type: string) => regions.find((x) => x.region_type === type && validBox(x.box_2d))?.box_2d;
-  const labels: Record<string, string> = {
-    part_number: '图号',
-    part_name: '图名',
-    material: '材料',
-    version: '版次',
-    scale: '比例',
-    sheet_size: '图幅',
-    designer: '设计人',
-    projection_method: '投影法',
-    general_tolerance: '一般公差',
-  };
-  const titles = Object.entries(t)
-    .filter(([k, v]) => labels[k] && v)
-    .map(([key, v]) => {
-      const box = e.title_field_boxes?.[key as keyof typeof t];
-      return item('title_block.' + key, 'title:' + key, labels[key], String(v), validBox(box) ? box : regionBox('标题栏'));
+  const titles = titleKeys.filter(key => t[key])
+    .map(key => {
+      const box = e.title_field_boxes?.[key];
+      const logo = isLogoField(key) ? regions.find(isLogoRegion)?.box_2d : undefined;
+      return item('title_block.' + key, 'title:' + key, titleLabels[key], t[key]!, validBox(box) ? box : logo ?? regionBox('标题栏'));
     });
   const flags = e.flags;
   const tags = [
@@ -107,8 +97,8 @@ export function projectContent(r: DrawingRecord, pageId: string, cad: Mark[]) {
     'summary',
     '标题栏',
     [name, t.part_number, t.version, t.material,
-      t.projection_method ? '投影法 ' + t.projection_method : '',
-      t.general_tolerance ? '一般公差 ' + t.general_tolerance : '',
+      ...titleKeys.filter(key => t[key] && !['part_name', 'part_number', 'version', 'material', 'designer', 'scale', 'sheet_size'].includes(key))
+        .map(key => titleLabels[key] + ' ' + t[key]),
       ...tags, ...regions.map((x) => x.label), flags?.summary],
     [...titles, summary]
   );

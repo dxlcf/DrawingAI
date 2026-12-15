@@ -68,9 +68,9 @@ async function analyzeDrawing(input: AnalysisInput, progress: Progress) {
       )
     : null;
   const extraction = cad
-    ? await analyzeDwg(cad, imageDataUrl, openAiCfg, undefined, progress, input.geometry)
+    ? await analyzeDwg(cad, imageDataUrl, openAiCfg, undefined, progress, input.geometry, input.renderCrops)
     : await analyzeBaseline(
-        { imageDataUrl, fileName, pageNumber, dxfTextContext, geometry: input.geometry },
+        { imageDataUrl, fileName, pageNumber, dxfTextContext, geometry: input.geometry, renderCrops: input.renderCrops },
         openAiCfg,
         undefined,
         progress
@@ -164,7 +164,7 @@ async function startServer() {
       return;
     }
     try {
-      const extraction = await analyzeDrawing({ ...req.body, geometry: undefined }, progress);
+      const extraction = await analyzeDrawing({ ...req.body, geometry: undefined, renderCrops: undefined }, progress);
       if (progress.streaming) progress.finish({ type: 'result', extraction });
       else res.json({ extraction });
     } catch (err) {

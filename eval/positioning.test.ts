@@ -56,7 +56,7 @@ test('图签说明没有独立分区时仅匹配唯一的内嵌徽标', () => {
   };
   const out = alignDrawing(data, geometry);
   assert.deepEqual(out.standalone_texts[0].box_2d, [823, 458, 952, 560]);
-  assert.equal(out.layout_regions[1].region_type, '独立说明区');
+  assert.equal(out.layout_regions[1].region_type, '企业徽标');
   assert.equal(out.standalone_texts[0].type, '独立标识');
   assert.ok(out.layout_regions[0].box_2d[1] > out.layout_regions[1].box_2d[3]);
   assert.deepEqual(alignDrawing(out, geometry).layout_regions, out.layout_regions);

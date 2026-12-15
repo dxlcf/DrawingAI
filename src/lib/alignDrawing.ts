@@ -1,6 +1,7 @@
 import type { Box2D, DrawingExtractionResult, LayoutRegion, LayoutRegionType } from '../types/drawing';
 import { containsCenter, pad, union, validBox, type PageGeometry, type TextAnchor } from './pageGeometry.ts';
 import { measurementText } from './searchValues.ts';
+import { isLogoRegion } from './titleFields.ts';
 
 const area = (a: Box2D) => (a[2] - a[0]) * (a[3] - a[1]);
 const overlap = (a: Box2D, b: Box2D) =>
@@ -56,8 +57,8 @@ function separateLogo(regions: LayoutRegion[], texts: TextAnchor[], { bounds, gr
       first - graphic[3] < 8 || first - graphic[3] > 35) return regions;
   const edge = Math.round((first + graphic[3]) / 2) - 2;
   const result = regions.map(r => r === title ? { ...r, box_2d: [top, edge, bottom, right] as Box2D } : r);
-  if (!regions.some(r => r.region_type === '独立说明区' && (isLogo(r.label) || containsCenter(r.box_2d, graphic)))) {
-    result.push({ id: title.id + '-logo', region_type: '独立说明区', label: '独立标识', box_2d: pad(graphic, 2) });
+  if (!regions.some(r => isLogoRegion(r) || (r.region_type === '独立说明区' && containsCenter(r.box_2d, graphic)))) {
+    result.push({ id: title.id + '-logo', region_type: '企业徽标', label: '企业徽标', box_2d: pad(graphic, 2) });
   }
   return result;
 }
@@ -101,13 +102,13 @@ function recoverThinViews(regions: LayoutRegion[], blocks: Box2D[], dimensions: 
 export function alignLayout(regions: LayoutRegion[], geometry: PageGeometry, title = titleGeometry(geometry, regions)) {
   const { blocks, texts } = geometry;
   const { grid } = title;
-  const logo = regions.some(r => r.region_type === '独立说明区' && isLogo(r.label)) ? title.graphic : undefined;
+  const logo = regions.some(isLogoRegion) ? title.graphic : undefined;
   regions = recoverThinViews(regions, blocks);
   const aligned = regions.map(region => {
     const box = region.box_2d;
     if (!validBox(box)) return region;
     const view = region.region_type === '视图区';
-    if (logo && region.region_type === '独立说明区' && isLogo(region.label) &&
+    if (logo && isLogoRegion(region) &&
         area(logo) > area(box) * 0.35 && area(logo) < area(box) * 2) return { ...region, box_2d: pad(logo, 2) };
     let best: Box2D | undefined, score = 0;
     for (const block of blocks) {
@@ -142,7 +143,7 @@ export function alignLayout(regions: LayoutRegion[], geometry: PageGeometry, tit
       if (area(fitted) < area(box) * 0.42) return region;
     } else if (isTable(region)) {
       // A separately labelled stamp or logo often shares the title grid.
-      if (regions.some(r => r.region_type === '独立说明区' && containsCenter(best!, r.box_2d) &&
+      if (regions.some(r => (r.region_type === '独立说明区' || isLogoRegion(r)) && containsCenter(best!, r.box_2d) &&
           !containsCenter(box, r.box_2d))) {
         fitted = [best[0], Math.max(best[1], box[1]), best[2], best[3]];
       }
@@ -190,7 +191,7 @@ function textIndex(texts: TextAnchor[]) {
 }
 
 function matchTexts(items: { value: string; box_2d: Box2D }[], index: ReturnType<typeof textIndex>,
-  excluded: LayoutRegion[], refs: unknown[] = [], fixed?: ReadonlySet<number>) {
+  excluded: LayoutRegion[], refs: unknown[] = [], fixed?: ReadonlySet<number>, boundaries: LayoutRegion[] = []) {
   const pairs = items.flatMap(({ value, box_2d }, i) => {
     const label = key(value.replace(/^([\d.,]+)\s+0(?:[.,]0+)?\s*[-−]\s*(0[.,]\d+)$/, '$1|0|-$2')
       .replace(/^([\d.,]+)\s*[-−]\s*(0[.,]\d+)\s+0(?:[.,]0+)?$/, '$1|0|-$2'))
@@ -200,6 +201,10 @@ function matchTexts(items: { value: string; box_2d: Box2D }[], index: ReturnType
     if (/^Φ\d/.test(label)) variants.push(label.slice(1));
     const matches = variants.flatMap((v, penalty) => (index.get(v) ?? []).flatMap(candidate => {
       if (excluded.some(r => containsCenter(r.box_2d, candidate.box))) return [];
+      // A text layer may contain only one of two identical printed notes.
+      // Do not pull a separate note into the title or vice versa.
+      if (validBox(box_2d) && boundaries.some(r =>
+        containsCenter(r.box_2d, box_2d) !== containsCenter(r.box_2d, candidate.box))) return [];
       // Reserve the PDF run under a measured CAD label. A missing run must
       // not let this label consume another occurrence elsewhere on the page.
       const measured = fixed?.has(i);
@@ -269,7 +274,8 @@ export function alignDrawing(data: DrawingExtractionResult, geometry: PageGeomet
   const tables = regions.filter(isTable);
   const views = regions.filter(r => r.region_type === '视图区' && validBox(r.box_2d));
   const index = textIndex(geometry.texts);
-  const printed = matchTexts(data.standalone_texts.map(t => ({ value: t.text, box_2d: t.box_2d })), index, [], [], fixedNotes);
+  const printed = matchTexts(data.standalone_texts.map(t => ({ value: t.text, box_2d: t.box_2d })),
+    index, [], [], fixedNotes, regions.filter(r => isTable(r) || isLogoRegion(r)));
   // Older results may contain measured CAD positions. Do not rematch their dimensions.
   const notes = new Map<number, Box2D>(upgrading ? [] : printed);
   const types = new Map<number, string>();
@@ -295,7 +301,7 @@ export function alignDrawing(data: DrawingExtractionResult, geometry: PageGeomet
       area(box_2d) < area(graphic) * 3 ? [i] : []);
     if (captions.length === 1) notes.set(captions[0], pad(graphic, 2));
   }
-  const logos = regions.filter(r => r.region_type === '独立说明区' && isLogo(r.label));
+  const logos = regions.filter(isLogoRegion);
   const alignedNotes = () => data.standalone_texts.map((t, i) => {
     const box = notes.get(i) ?? t.box_2d;
     const logo = !fixedNotes?.has(i) && validBox(box) && ['图签说明', '图框标注'].includes(t.type) &&
@@ -311,8 +317,8 @@ export function alignDrawing(data: DrawingExtractionResult, geometry: PageGeomet
   const dims = matchTexts(data.semantic_dimensions, index, tables, pdfRefs, fixedDimensions);
   data.standalone_texts.forEach((note, i) => {
     if (notes.has(i)) return;
-    const j = data.layout_regions.findIndex(r => r.region_type === '独立说明区' &&
-      validBox(note.box_2d) && overlap(r.box_2d, note.box_2d) > area(note.box_2d) * 0.75 && isLogo(r.label));
+    const j = data.layout_regions.findIndex(r => isLogoRegion(r) &&
+      validBox(note.box_2d) && overlap(r.box_2d, note.box_2d) > area(note.box_2d) * 0.75);
     if (j >= 0 && regions[j] !== data.layout_regions[j]) notes.set(i, regions[j].box_2d);
   });
   const bounds = new Map<LayoutRegion, Box2D>();

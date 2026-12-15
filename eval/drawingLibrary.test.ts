@@ -1,11 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  drawingStatus, groupUploads, hasResult, matchesDrawing, newDrawing, supportedFile,
+  drawingStatus, statusGroupByStatus, statusLabels, groupUploads, hasResult, matchesDrawing, newDrawing, supportedFile,
 } from '../src/lib/drawingLibrary.ts';
 import { mergeOutput } from '../src/lib/parseQueue.ts';
 import { finishTrace, newTrace } from '../src/lib/progress.ts';
 import { askAssistant, citationMatches, drawingKnowledge, parsingKnowledge } from '../src/lib/chat.ts';
+
+test('图纸管理将全部解析状态归入五组', () => {
+  const groups: Record<string, string[]> = {};
+  for (const key of Object.keys(statusLabels) as (keyof typeof statusLabels)[]) {
+    (groups[statusGroupByStatus[key]] ??= []).push(key);
+  }
+  assert.deepEqual(groups, {
+    pending: ['pending', 'stopped'], running: ['queued', 'retrying', 'running', 'syncing'],
+    needs_review: ['parsed', 'needs_review'], completed: ['passed', 'reviewed'], error: ['error'],
+  });
+});
 
 function file(name: string) {
   return new File(['source:' + name], name);
@@ -29,16 +40,19 @@ test('解析追问只使用当前页的公开内容，重试和失败不带入�
     dwgBase64: 'raw-data', thumbnailDataUrl: 'raw-data', dxfTextContext: 'raw-data' });
   record.extraction.title_block.part_number = 'P-02';
   record.extraction.standalone_texts.push({ id:'t', text:'去毛刺', type:'说明', box_2d:[0,0,1,1] });
-  const active = newTrace(record.fileName, 1, ['preview', 'vision']);
+  const active = newTrace(record.fileName, 1, ['preview', 'vision', 'tables']);
   const [progress] = parsingKnowledge(record, active);
   assert.equal(progress.page, 1);
-  assert.equal(progress.analysis?.steps[1].name, '图纸全要素识别');
+  assert.equal(progress.analysis?.steps[1].name, '版面与标注识别');
+  assert.equal(progress.analysis?.steps[2].name, '表格裁图识别');
   for (const trace of [active, finishTrace(active, 'done'), finishTrace(active, 'error', '失败'), newTrace(record.fileName, 2, ['vision'])])
     assert.doesNotMatch(JSON.stringify(parsingKnowledge(record, trace)), /P-02|去毛刺|raw-data/);
-  const done = finishTrace(newTrace(record.fileName, 2, ['vision']), 'done');
+  const done = finishTrace(newTrace(record.fileName, 2, ['vision', 'tables']), 'done');
+  done.steps[1].output = [['图号', '已被 CAD 原文纠正的裁图读数']];
   const result = JSON.stringify(parsingKnowledge(record, done));
   assert.match(result, /去毛刺/);
   assert.match(result, /P-02/);
+  assert.doesNotMatch(result, /已被 CAD 原文纠正的裁图读数/);
   assert.doesNotMatch(result + JSON.stringify(drawingKnowledge(record)), /raw-data|sourceFiles|box_2d/);
 });
 

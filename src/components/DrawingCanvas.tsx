@@ -80,6 +80,13 @@ const LAYOUT_STYLES: Record<
     badgeBg: 'bg-slate-700',
     dot: 'bg-slate-600',
   },
+  企业徽标: {
+    stroke: '#475569',
+    fill: 'rgba(71, 85, 105, 0.05)',
+    strongFill: 'rgba(71, 85, 105, 0.12)',
+    badgeBg: 'bg-slate-700',
+    dot: 'bg-slate-600',
+  },
   技术要求区: {
     stroke: '#b45309',
     fill: 'rgba(180, 83, 9, 0.06)',

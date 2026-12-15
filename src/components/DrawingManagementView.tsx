@@ -8,7 +8,7 @@ import type { DrawingRecord } from '../types/drawing';
 import type { ChatSettings } from './AiChatPanel';
 import type { Projects } from '../lib/useProjects';
 import {
-  acceptedExtensions, groupUploads, hasResult, matchesDrawing, newDrawing, statusLabels, storageError, supportedFile,
+  acceptedExtensions, groupUploads, hasResult, matchesDrawing, newDrawing, resultStatus, statusGroupByStatus, statusGroups, storageError, supportedFile,
 } from '../lib/drawingLibrary';
 import type { ParsingSession } from '../lib/useParsing';
 import { downloadFile } from '../lib/exportUtils';
@@ -149,7 +149,18 @@ export function DrawingManagementView({ drawings, results, session, onQueue, onS
     }
   }
 
-  const filtered = drawings.filter((d) => matchesDrawing(d, query) && (!status || status === session.status(d)));
+  function displayStatus(d: DrawingRecord) {
+    const current = session.status(d);
+    return current === 'stopped' && hasResult(d) ? resultStatus(d) : current;
+  }
+
+  const matched = drawings.filter((d) => matchesDrawing(d, query));
+  const counts = { pending: 0, running: 0, needs_review: 0, completed: 0, error: 0 };
+  const filtered = matched.filter((d) => {
+    const group = statusGroupByStatus[displayStatus(d)];
+    counts[group]++;
+    return !status || status === group;
+  });
   const selectable = filtered.filter((d) => !session.locked(d.id));
   const selected = selectable.filter((d) => selection.has(d.id));
   const allChecked = !!selectable.length && selected.length === selectable.length;
@@ -215,7 +226,7 @@ export function DrawingManagementView({ drawings, results, session, onQueue, onS
         <div className="space-y-1.5 p-3">
           <div className="flex items-center justify-between gap-2">
             <h3 className="truncate text-sm font-semibold" title={tb.part_name || d.fileName}>{tb.part_name || d.fileName}</h3>
-            <StatusBadge record={d} status={session.status(d)} />
+            <StatusBadge record={d} status={displayStatus(d)} />
           </div>
           <p className="truncate text-slate-500" title={path}>{path}</p>
           <div className="flex gap-2 font-mono text-slate-500">
@@ -247,13 +258,13 @@ export function DrawingManagementView({ drawings, results, session, onQueue, onS
               <span className="block truncate text-[11px] text-slate-500">
                 {d.relativePath || (tb.part_name ? d.fileName : formatName(d))}{size ? ' · ' + formatBytes(size) : ''}
               </span>
-              <span className="block sm:hidden"><StatusBadge record={d} status={session.status(d)} /></span>
+              <span className="block sm:hidden"><StatusBadge record={d} status={displayStatus(d)} /></span>
             </span>
           </button>
         </td>
         <td className="hidden truncate font-mono text-slate-600 xl:table-cell" title={tb.part_number}>{tb.part_number || '—'}</td>
         <td className="hidden font-mono text-slate-600 lg:table-cell">{formatName(d)}</td>
-        <td className="hidden sm:table-cell"><StatusBadge record={d} status={session.status(d)} /></td>
+        <td className="hidden sm:table-cell"><StatusBadge record={d} status={displayStatus(d)} /></td>
         <td className="hidden text-slate-500 tabular-nums 2xl:table-cell">{dateFormat.format(new Date(d.updatedAt))}</td>
         <td className="sm:!pr-5">
           {actions}
@@ -332,9 +343,11 @@ export function DrawingManagementView({ drawings, results, session, onQueue, onS
               <input type="search" className="library-input w-full pl-9" value={query}
                 onChange={(e) => { setQuery(e.target.value); setSelection(new Set()); }} placeholder="搜索文件名、路径、图号或图名" aria-label="搜索图纸" />
             </label>
-            <select aria-label="解析状态" value={status} onChange={(e) => { setStatus(e.target.value); setSelection(new Set()); }} className="library-input">
-              <option value="">全部状态</option>
-              {Object.entries(statusLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            <select aria-label="解析状态" value={status} onChange={(e) => { setStatus(e.target.value); setSelection(new Set()); }} className="library-input w-full sm:w-44">
+              <option value="">全部状态（{matched.length}）</option>
+              {Object.entries(counts).map(([key, count]) => (
+                <option key={key} value={key}>{statusGroups[key as keyof typeof statusGroups]}（{count}）</option>
+              ))}
             </select>
             <div className="ml-auto flex flex-wrap items-center gap-3">
               {selected.length > 0 && store.projects.length > 1 && (

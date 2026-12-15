@@ -268,8 +268,9 @@ test('整页提取时按图签栏名和唯一原文归位或补齐，初审使�
   const original = withDeclarations();
   const outside = { ...original.standalone_texts[1], id: 'outside', box_2d: [20, 30, 50, 160] as const };
   const geometry: PageGeometry = { blocks: [], texts: [...fields.texts, { text: outside.text, box: [...outside.box_2d] }] };
-  const requests = replies(t, { ...original, standalone_texts: [...original.standalone_texts, outside] },
-    { ...report, counts: { ...report.counts, standalone: 1 } }, { ...original, standalone_texts: [] }, report);
+  const crop = { title_block: { logo_text: 'SAMPLE' } };
+  const requests = replies(t, { ...original, standalone_texts: [...original.standalone_texts, outside] }, crop,
+    { ...report, counts: { ...report.counts, standalone: 1 } }, { ...original, standalone_texts: [] }, crop, report);
   for (const count of [1, 0]) {
     const data = await analyzeBaseline({ imageDataUrl: image, geometry }, model);
     assert.equal(data.title_block.projection_method, '第三角法');
@@ -279,10 +280,10 @@ test('整页提取时按图签栏名和唯一原文归位或补齐，初审使�
     if (count) assert.deepEqual(data.standalone_texts[0].box_2d, outside.box_2d);
     assert.equal((await auditDrawing(data, image, model, new Progress(), null, geometry)).status, 'passed');
   }
-  assert.equal(requests.length, 4);
-  assert.deepEqual(JSON.parse(requests[1].text).candidate.standalone, ['ISO 2768-m']);
-  assert.deepEqual(JSON.parse(requests[3].text).candidate.standalone, []);
-  assert.equal(JSON.parse(requests[3].text).candidate.title.projection_method, '第三角法');
+  assert.equal(requests.length, 6);
+  assert.deepEqual(JSON.parse(requests[2].text).candidate.standalone, ['ISO 2768-m']);
+  assert.deepEqual(JSON.parse(requests[5].text).candidate.standalone, []);
+  assert.equal(JSON.parse(requests[5].text).candidate.title.projection_method, '第三角法');
 });
 
 test('图签冲突、原文位置不唯一或框内文字被换成徽标时，保留疑点和原说明', () => {

@@ -1,5 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { createCanvas, loadImage, type Canvas, type Image } from '@napi-rs/canvas';
+import type { PDFPageProxy } from 'pdfjs-dist';
+import type { RenderCrops } from './regionCrop.ts';
 import UTIF from 'utif';
 import { convertDxfToPdf } from '../src/lib/dxfToPdf.ts';
 import { formatBytes, type StepId } from '../src/lib/progress.ts';
@@ -12,6 +14,7 @@ import { Progress } from './progress.ts';
 
 export interface AnalysisInput {
   geometry?: PageGeometry;
+  renderCrops?: RenderCrops;
   imageBase64: string;
   mimeType?: string;
   dwgBase64?: string;
@@ -36,38 +39,68 @@ export function preparationSteps({ format, paired }: TaskInput): StepId[] {
 }
 
 
-async function renderPdf(bytes: Buffer, number: number, edge: number, signal: AbortSignal) {
+async function withPdfPage<T>(bytes: Buffer, number: number, signal: AbortSignal,
+  read: (page: PDFPageProxy, count: number) => Promise<T>) {
   const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const task = getDocument({ data: new Uint8Array(bytes), useSystemFonts: true });
   try {
     const pdf = await task.promise;
     signal.throwIfAborted();
-    const page = await pdf.getPage(number);
+    return await read(await pdf.getPage(number), pdf.numPages);
+  } finally {
+    await task.destroy();
+  }
+}
+
+async function drawPdf(page: PDFPageProxy, scale: number, signal: AbortSignal, crop?: number[]) {
+  signal.throwIfAborted();
+  const viewport = page.getViewport({ scale });
+  const [x, y, width, height] = crop ?? [0, 0, viewport.width, viewport.height];
+  const canvas = createCanvas(Math.ceil(width), Math.ceil(height));
+  const render = page.render({
+    canvas: canvas as unknown as HTMLCanvasElement, viewport,
+    transform: crop ? [1, 0, 0, 1, -x, -y] : undefined,
+    canvasContext: canvas.getContext('2d') as unknown as CanvasRenderingContext2D,
+  });
+  const cancel = () => render.cancel();
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    await render.promise;
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
+  signal.throwIfAborted();
+  return { canvas, viewport };
+}
+
+async function renderPdf(bytes: Buffer, number: number, edge: number, signal: AbortSignal) {
+  return withPdfPage(bytes, number, signal, async (page, pageCount) => {
     const raw = page.getViewport({ scale: 1 });
     const longest = Math.max(raw.width, raw.height);
     const scale = Math.min(3.5, Math.max(1.5, edge / longest), 5000 / longest);
-    const viewport = page.getViewport({ scale });
-    const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
-    const render = page.render({
-      canvas: canvas as unknown as HTMLCanvasElement, viewport,
-      canvasContext: canvas.getContext('2d') as unknown as CanvasRenderingContext2D,
-    });
-    const cancel = () => render.cancel();
-    signal.addEventListener('abort', cancel, { once: true });
-    try {
-      await render.promise;
-    } finally {
-      signal.removeEventListener('abort', cancel);
-    }
-    signal.throwIfAborted();
+    const { canvas, viewport } = await drawPdf(page, scale, signal);
     // A damaged or missing text layer must never prevent a visual parse.
     const texts = await page.getTextContent()
       .then(content => pdfAnchors(content, viewport.transform, canvas.width, canvas.height))
       .catch(() => []);
-    return { canvas, pageCount: pdf.numPages, texts };
-  } finally {
-    await task.destroy();
-  }
+    return { canvas, pageCount, texts, scale };
+  });
+}
+
+// Reuse the preview's rotated viewport and rounded pixel dimensions. Only
+// allocate the requested rectangle at the higher resolution, never a giant page.
+function pdfCrops(bytes: Buffer, number: number, width: number, height: number, scale: number): RenderCrops {
+  return (boxes, signal) => withPdfPage(bytes, number, signal, async page => {
+    const urls: string[] = [];
+    for (const [t, l, b, r] of boxes) {
+      const w = width * (r - l) / 1000, h = height * (b - t) / 1000;
+      const zoom = Math.min(5, 2000 / Math.max(w, h));
+      const { canvas } = await drawPdf(page, scale * zoom, signal,
+        [width * l * zoom / 1000, height * t * zoom / 1000, w * zoom, h * zoom]);
+      urls.push(canvas.toDataURL('image/png'));
+    }
+    return urls;
+  });
 }
 
 async function renderImage(bytes: Buffer, name: string) {
@@ -177,13 +210,16 @@ export async function prepareDrawing(item: WorkItem, progress: Progress) {
     dxfTextContext = result.dxfTextContext;
     dxfTextCount = result.textEntityCount;
   }
-  const { rendered, geometry } = await progress.run('preview', '生成第 ' + page + ' 页预览', async () => {
+  const { rendered, geometry, renderCrops } = await progress.run('preview', '生成第 ' + page + ' 页预览', async () => {
     try {
-      const { canvas, pageCount, texts } = pdf
+      const { canvas, pageCount, texts, scale } = pdf
         ? await renderPdf(pdf, page, format === 'dwg' ? 2400 : 1800, progress.signal)
-        : { canvas: await renderImage(png ?? source, format === 'image' ? fileName : 'page.png'), pageCount: 1, texts: [] };
+        : { canvas: await renderImage(png ?? source, format === 'image' ? fileName : 'page.png'), pageCount: 1, texts: [], scale: 1 };
       progress.signal.throwIfAborted();
-      return { rendered: pageImages(canvas, pageCount), geometry: geometryFor(canvas, texts) };
+      return {
+        rendered: pageImages(canvas, pageCount), geometry: geometryFor(canvas, texts),
+        renderCrops: pdf ? pdfCrops(pdf, page, canvas.width, canvas.height, scale) : undefined,
+      };
     } catch {
       throw new CadError(422, '无法生成图纸预览，请检查文件和页码。');
     }
@@ -196,7 +232,7 @@ export async function prepareDrawing(item: WorkItem, progress: Progress) {
   const analysis: AnalysisInput = {
     imageBase64: data.imageDataUrl, mimeType: 'image/png', fileName, pageNumber: page,
     dwgBase64: dwg ? source.toString('base64') : undefined,
-    dxfTextContext, llmConfig: settings.llm, geometry,
+    dxfTextContext, llmConfig: settings.llm, geometry, renderCrops,
   };
   return { data, analysis };
 }

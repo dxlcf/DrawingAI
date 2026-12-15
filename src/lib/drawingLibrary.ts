@@ -16,6 +16,18 @@ export const statusLabels = {
 };
 export type DrawingStatus = keyof typeof statusLabels;
 
+export const statusGroups = {
+  pending: '待解析', running: '解析中', needs_review: '待复核', completed: '已完成', error: '解析失败',
+};
+
+export const statusGroupByStatus: Record<DrawingStatus, keyof typeof statusGroups> = {
+  pending: 'pending', stopped: 'pending',
+  queued: 'running', retrying: 'running', running: 'running', syncing: 'running',
+  parsed: 'needs_review', needs_review: 'needs_review',
+  passed: 'completed', reviewed: 'completed',
+  error: 'error',
+};
+
 export function hasResult(record: DrawingRecord) {
   return record.resultStatus !== 'pending';
 }
@@ -26,6 +38,10 @@ export function drawingStatus(record: DrawingRecord, runningId?: string, waiting
   if (queued) return queued.retry ? 'retrying' : 'queued';
   const last = record.lastAttempt?.status;
   if (last === 'stopped' || last === 'error') return last;
+  return resultStatus(record);
+}
+
+export function resultStatus(record: DrawingRecord): DrawingStatus {
   if (record.resultStatus === 'parsed' && record.extraction.audit) return record.extraction.audit.status;
   return record.resultStatus ?? 'parsed';
 }

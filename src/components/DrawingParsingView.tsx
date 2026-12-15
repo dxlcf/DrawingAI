@@ -8,6 +8,7 @@ import type {
 } from '../types/drawing';
 import { hasResult } from '../lib/drawingLibrary';
 import { findEnclosingRegion } from '../lib/alignDrawing';
+import { isLogoField, isLogoRegion } from '../lib/titleFields';
 import { validBox as isValidBox } from '../lib/pageGeometry';
 import { useDrawingPage } from '../lib/useDrawingPage';
 import type { ParsingSession } from '../lib/useParsing';
@@ -32,6 +33,7 @@ interface Props extends ChatSettings {
 function regionTypeToSection(regionType?: LayoutRegionType): InspectorSectionId {
   switch (regionType) {
     case '标题栏':
+    case '企业徽标':
       return 'title';
     case '工程附表':
       return 'tables';
@@ -60,7 +62,8 @@ function resolveHighlightById(
   if (id.startsWith('title:')) {
     const fieldKey = id.slice('title:'.length) as keyof DrawingExtractionResult['title_block'];
     const fieldMeta = TITLE_FIELDS.find((f) => f.key === fieldKey);
-    const titleRegion = regions.find((r) => r.region_type === '标题栏' && isValidBox(r.box_2d));
+    const logo = isLogoField(fieldKey) && regions.find(r => isLogoRegion(r) && isValidBox(r.box_2d));
+    const titleRegion = logo || regions.find((r) => r.region_type === '标题栏' && isValidBox(r.box_2d));
     const fieldBox = ex.title_field_boxes?.[fieldKey];
     const box = isValidBox(fieldBox) ? fieldBox : titleRegion?.box_2d;
     if (!box) return null;
@@ -70,7 +73,7 @@ function resolveHighlightById(
       label: fieldMeta ? `标题栏 · ${fieldMeta.label}` : '标题栏',
       value: ex.title_block[fieldKey] || '-',
       box_2d: box,
-      regionType: '标题栏',
+      regionType: titleRegion?.region_type ?? '标题栏',
       parentRegion: titleRegion,
     };
   }

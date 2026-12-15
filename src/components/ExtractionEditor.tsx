@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { dimensionNumber } from '../lib/searchValues';
+import { isLogoField, isLogoRegion, titleKeys, titleLabels } from '../lib/titleFields';
 import {
   Plus,
   Trash2,
@@ -56,21 +57,11 @@ const TABLE_TYPES = [
   '其他表格',
 ];
 
-export const TITLE_FIELDS: Array<{
-  key: keyof DrawingExtractionResult['title_block'];
-  label: string;
-  mono: boolean;
-}> = [
-  { key: 'part_number', label: '图号', mono: true },
-  { key: 'part_name', label: '名称', mono: false },
-  { key: 'material', label: '材料', mono: false },
-  { key: 'version', label: '版本', mono: true },
-  { key: 'scale', label: '比例', mono: true },
-  { key: 'sheet_size', label: '图幅', mono: true },
-  { key: 'designer', label: '设计者', mono: false },
-  { key: 'projection_method', label: '投影法', mono: false },
-  { key: 'general_tolerance', label: '一般公差', mono: true },
-];
+export const TITLE_FIELDS = titleKeys.map(key => ({
+  key,
+  label: titleLabels[key],
+  mono: ['part_number', 'version', 'scale', 'sheet_size', 'general_tolerance', 'sheet_number'].includes(key),
+}));
 
 function extractNumericFromValue(val: string, category: DimensionCategory): number | null {
   if (category === '视图标识' || category === '引线注释' || category === '基准') {
@@ -88,6 +79,9 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
   onHoverId,
   scrollRequest,
 }) => {
+  const hasLogo = extraction.layout_regions.some(isLogoRegion);
+  const titleFields = TITLE_FIELDS.filter(({ key }) =>
+    key in extraction.title_block || key === 'projection_method' || key === 'general_tolerance' || (hasLogo && isLogoField(key)));
   const needsReview = (section: AuditSection) =>
     reviewIssues?.some((issue) => issue.section === section);
 
@@ -362,7 +356,7 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
       <div className="flex items-center justify-between px-3.5 py-2 border-b border-slate-200 bg-slate-50/80 shrink-0">
         <span className="text-xs font-semibold text-slate-900">属性栏</span>
         <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums text-slate-400">
-          <span>参数 {TITLE_FIELDS.length + extraction.semantic_dimensions.length}</span>
+          <span>参数 {titleFields.length + extraction.semantic_dimensions.length}</span>
           <span aria-hidden="true">·</span>
           <span>表格 {(extraction.bom_items.length > 0 ? 1 : 0) + extraction.other_tables.length}</span>
           <span aria-hidden="true">·</span>
@@ -382,7 +376,7 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
               <h2 className="text-xs font-bold text-slate-900 tracking-wide">参数属性</h2>
             </div>
             <span className="text-[11px] font-mono tabular-nums text-slate-500">
-              {TITLE_FIELDS.length + extraction.semantic_dimensions.length}
+              {titleFields.length + extraction.semantic_dimensions.length}
             </span>
           </div>
 
@@ -396,7 +390,7 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
             >
               <div className="mb-2">{sectionHeading('title', '标题栏')}</div>
               <div className="border border-slate-200 rounded-md divide-y divide-slate-100 overflow-hidden">
-                {TITLE_FIELDS.map((f) => {
+                {titleFields.map((f) => {
                   const rowId = `title:${f.key}`;
                   const isSelected = selectedId === rowId;
                   return (
@@ -414,6 +408,7 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
                       </span>
                       <input
                         type="text"
+                        aria-label={f.label}
                         value={extraction.title_block[f.key] ?? ''}
                         onFocus={() => onSelectId(rowId)}
                         onChange={(e) => updateTitleField(f.key, e.target.value)}

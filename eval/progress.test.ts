@@ -107,12 +107,12 @@ test('并行任务可逆序完成，失败和停止时保留已完成阶段，�
   const stopped = finishTrace(trace, 'stopped');
   assert.deepEqual(
     stopped.steps.map((s) => s.status),
-    ['done', 'stopped', 'stopped', 'waiting', 'waiting']
+    ['done', 'stopped', 'stopped', 'waiting', 'waiting', 'waiting']
   );
   const error = finishTrace(trace, 'error', '服务超时', 'semantic');
   assert.deepEqual(
     error.steps.map((s) => s.status),
-    ['done', 'stopped', 'error', 'waiting', 'waiting']
+    ['done', 'stopped', 'error', 'waiting', 'waiting', 'waiting']
   );
   const done = { type: 'step', id: 'semantic', status: 'done', detail: '2 项尺寸', duration: 131 } as const;
   assert.equal(applyStep(error, done), error);
@@ -120,7 +120,7 @@ test('并行任务可逆序完成，失败和停止时保留已完成阶段，�
   const next = applyStep(trace, done);
   assert.deepEqual(
     next.steps.map((s) => s.status),
-    ['done', 'running', 'done', 'waiting', 'waiting']
+    ['done', 'running', 'done', 'waiting', 'waiting', 'waiting']
   );
   assert.equal(next.steps[2].duration, 131);
 });
@@ -130,7 +130,7 @@ test('多页 DWG 以图像模式识别，只展示实际执行的步骤', () => 
   const ready = applyStep(trace, { type: 'step', id: 'preview', status: 'done', detail: '第 2 页' });
   assert.deepEqual(
     planRemaining(ready, analysisSteps(false)).steps.map((s) => s.id),
-    ['preview', 'vision', 'merge', 'audit']
+    ['preview', 'vision', 'tables', 'merge', 'audit']
   );
 });
 

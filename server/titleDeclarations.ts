@@ -1,15 +1,12 @@
 import { containsCenter, pad, validBox, type PageGeometry } from '../src/lib/pageGeometry.ts';
-import type { Box2D, DrawingExtractionResult, LayoutRegion } from '../src/types/drawing.ts';
+import type { Box2D, DrawingExtractionResult } from '../src/types/drawing.ts';
+import { isLogoField, isLogoRegion, titleKeys, titleLabels } from '../src/lib/titleFields.ts';
+import { numericField } from '../src/lib/engineeringNumbers.ts';
+import type { TableRead } from './tableRecognition.ts';
+import type { CadPage } from './dwg.ts';
 
 // Keep extraction, full-page audit and local readback on the same counting rule.
-export const declarationRules = '图签格内的投影法（projection_method）和一般公差（general_tolerance）归标题栏，只取字段值。图签固定信息、企业徽标及其文字不算独立说明，只有这些时独立说明为零项。图签外单独印出的标准声明、用途、订单和数量说明仍逐项核对，同文不同位置不能合并。';
-
-export function isLogoRegion(r: LayoutRegion) {
-  if (r.region_type !== '独立说明区') return false;
-  const label = r.label.replace(/\s/g, '').replace(/区$/, '');
-  return /^(徽标|商标|logo)$/i.test(label) ||
-    /^(企业|公司|厂商|图签|独立|单位|品牌)(徽标|标识|标志|商标|logo)$/i.test(label);
-}
+export const declarationRules = '按原文位置判断归属。投影法（projection_method）、一般公差（general_tolerance）等图签字段、企业徽标文字（logo_text）和图案（logo_symbol）归标题栏。表格内文字、徽标及其符号不算独立说明，只有这些时独立说明为零项。图签外单独印出的标准声明、用途、订单和数量说明仍逐项核对，同文不同位置不能合并。';
 
 const fields = [
   { key: 'projection_method', label: '投影法', heading: /^(投影法|投影方式)$/, value: /^第[一三13]角(?:画|投影)?法$/ },
@@ -69,4 +66,43 @@ export function mergeTitleDeclarations(data: DrawingExtractionResult, geometry?:
     if (move) data.standalone_texts = data.standalone_texts.filter(n => n !== move);
   }
   return data;
+}
+
+// Only a fresh, independent crop reading can corroborate an in-table copy
+// without a PDF text layer. Keep unlocated text and conflicting readings for audit.
+export function removeTableCopies(data: DrawingExtractionResult, read: TableRead, geometry?: PageGeometry, cad?: CadPage) {
+  const titles = data.layout_regions.filter(r => r.region_type === '标题栏');
+  const logos = data.layout_regions.filter(isLogoRegion);
+  const boms = data.layout_regions.filter(r => r.region_type === '明细栏');
+  const declarations = titleDeclarations(data, geometry);
+  const conflicts = new Set<string>(declarations.filter(d => d.conflict).map(d => d.key));
+  const confirmed = titleKeys.filter(key => read.title_block[key] &&
+    norm(read.title_block[key]) === norm(data.title_block[key]) && !conflicts.has(key));
+  // On scans the first pass may have located a value correctly but put it
+  // in the wrong section. Retain that position if the crop returned only text.
+  for (const { key, move } of declarations) {
+    if (move && confirmed.includes(key)) (data.title_field_boxes ??= {})[key] ??= move.box_2d;
+  }
+  const cells = new Set(read.bom_items?.length ? data.bom_items.flatMap(row =>
+    [row.seq, row.name, row.part_number, row.material, row.version, row.unit_weight, row.notes, String(row.quantity)].map(norm)) : []);
+  function matches(text: string, box: Box2D) {
+    if (!validBox(box) || !norm(text)) return false;
+    const value = norm(text).replace(/^标题栏[-·]/, '').replace(/\(投影法(?:声明|标志|标识)?\)$/, '');
+    if (boms.some(r => containsCenter(r.box_2d, box)) && cells.has(value)) return true;
+    return confirmed.some(key => {
+      const regions = isLogoField(key) && logos.length ? logos : titles;
+      if (regions.length !== 1 || !containsCenter(regions[0].box_2d, box)) return false;
+      const label = titleLabels[key];
+      const raw = value.startsWith(label) ? value.slice(label.length).replace(/^:/, '') : value;
+      return value === norm(data.title_block[key]) || norm(data.title_block[key]) === (key === 'weight' ? numericField(raw) : raw);
+    });
+  }
+  const copies = data.standalone_texts.filter(n => matches(n.text, n.box_2d));
+  if (copies.length) {
+    data.standalone_texts = data.standalone_texts.filter(n => !copies.includes(n));
+    data.layout_regions = data.layout_regions.filter(r => r.region_type !== '独立说明区' ||
+      !copies.some(n => containsCenter(r.box_2d, n.box_2d) && containsCenter(pad(n.box_2d, 5), r.box_2d)));
+  }
+  // Native CAD dimensions have their own measured positions and must survive.
+  if (!cad) data.semantic_dimensions = data.semantic_dimensions.filter(d => !matches(d.value, d.box_2d));
 }

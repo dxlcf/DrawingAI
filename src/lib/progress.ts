@@ -11,7 +11,8 @@ export const stepNames = {
   entities: '提取 CAD 数据',
   layout: '版面定位',
   semantic: '工程语义解析',
-  vision: '图纸全要素识别',
+  vision: '版面与标注识别',
+  tables: '表格裁图识别',
   merge: '汇总与校验',
   audit: '自动审核',
 };
@@ -94,7 +95,7 @@ export function resultSummary(data: DrawingExtractionResult): Pick<StepEvent, 'd
 }
 
 export function analysisSteps(withCad: boolean): StepId[] {
-  return withCad ? ['entities', 'layout', 'semantic', 'merge', 'audit'] : ['vision', 'merge', 'audit'];
+  return withCad ? ['entities', 'layout', 'semantic', 'tables', 'merge', 'audit'] : ['vision', 'tables', 'merge', 'audit'];
 }
 
 export function newTrace(fileName: string, page: number, ids: StepId[]): ParseTrace {

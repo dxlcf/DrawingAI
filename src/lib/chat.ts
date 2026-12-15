@@ -43,7 +43,7 @@ export function parsingKnowledge(record: DrawingRecord, trace?: ParseTrace) {
       status: trace.status, error: trace.error, retries: trace.autoRetries,
       steps: trace.steps.map(s => ({
         name: stepNames[s.id], status: s.status, detail: s.detail,
-        output: current && (s.id === 'semantic' || s.id === 'merge' || record.resultStatus === 'reviewed') ? undefined : s.output,
+        output: current && (['semantic', 'tables', 'merge'].includes(s.id) || record.resultStatus === 'reviewed') ? undefined : s.output,
         duration_ms: s.duration, tokens: s.tokens, received_chars: s.chars,
       })),
     },

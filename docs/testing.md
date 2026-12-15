@@ -19,6 +19,7 @@ bun run build
 | 修改范围 | 对应测试文件（位于 `eval/`） | 重点检查 |
 | --- | --- | --- |
 | 页面、尺寸与标注 | `positioning.test.ts`、`regression.test.ts` | 旋转、裁切、重复尺寸和公差 |
+| 表格裁图 | `tableRecognition.test.ts` | PDF 局部渲染、徽标特写、表内外同文、CAD 原文优先和取消 |
 | 自动审核 | `drawingAudit.test.ts` | 原图核验、疑点、异常响应和审核状态 |
 | 图纸与后台任务 | `drawingLibrary.test.ts`、`taskQueue.test.ts`、`progress.test.ts` | 版本冲突、重试、取消和进度 |
 | 物料清单 | `bom.test.ts` | 父子图匹配与用量 |
