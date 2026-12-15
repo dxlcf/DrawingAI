@@ -55,6 +55,7 @@ export function ParsingChat({ session, record, otherPage, trace, expanded, onExp
         <p>{[title.part_name || record.fileName, title.part_number, title.material].filter(Boolean).join(' · ')}</p>
         <p className="text-xs text-slate-600">{resultSummary(record.extraction).detail}</p>
         {flags.summary && <p>{flags.summary}</p>}
+        {record.extraction.review_notes?.map(note => <p key={note} className="text-amber-800">{note}</p>)}
         {(!expanded || !trace) && <button className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:underline"
           onClick={onClose}>查看结果<ArrowRight className="size-3.5" /></button>}
       </div>}

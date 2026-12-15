@@ -39,6 +39,7 @@ export interface BomSheet {
   category: string;
   references: string;
   specs: string;
+  measures?: import('../lib/bomSpecs.ts').BomMeasure[];
   items: BomItem[];
 }
 
@@ -49,6 +50,7 @@ export const relationLabels = {
 };
 
 export interface Candidate {
+  conflict?: string;
   id: string;
   reason: string;
   score: number;

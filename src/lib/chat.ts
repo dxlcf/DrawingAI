@@ -21,6 +21,7 @@ export function drawingKnowledge(record: DrawingRecord) {
     file_name: record.relativePath || record.fileName,
     page: record.activePage ?? 1,
     title_block: data.title_block,
+    review_notes: record.extraction.review_notes,
     bom_items: data.bom_items.map(({ id: _, ...item }) => item),
     other_tables: data.other_tables.map(({ id: _, box_2d: _box, ...table }) => table),
     technical_requirements: data.technical_requirements,
@@ -41,7 +42,8 @@ export function parsingKnowledge(record: DrawingRecord, trace?: ParseTrace) {
     analysis: trace && {
       status: trace.status, error: trace.error, retries: trace.autoRetries,
       steps: trace.steps.map(s => ({
-        name: stepNames[s.id], status: s.status, detail: s.detail, output: s.output,
+        name: stepNames[s.id], status: s.status, detail: s.detail,
+        output: current && (s.id === 'semantic' || s.id === 'merge' || record.resultStatus === 'reviewed') ? undefined : s.output,
         duration_ms: s.duration, tokens: s.tokens, received_chars: s.chars,
       })),
     },
@@ -64,10 +66,14 @@ export function bomKnowledge(graph: BomGraph, job?: BomJob) {
   const pending = graph.links.filter(needsReview);
   return [{
     project: {
+      id: graph.projectId, revision: graph.revision, drawings: graph.sheets.length, rows: graph.links.length,
+      statuses: Object.fromEntries(Object.entries(relationLabels).map(([key,label]) =>
+        [label,graph.links.filter(e=>e.status === key).length])),
       assemblies: graph.sheets.filter(s => s.items.length).length,
       linked: graph.links.filter(e => e.child).length,
       pending: pending.length,
       recommended: pending.filter(e => e.candidates.some(c => c.ai)).length,
+      recommended_at_least_90_percent: pending.filter(e=>e.candidates.some(c=>(c.ai?.confidence??0)>=0.9)).length,
     },
     latest_build: current ? {
       status: current.status, scope: current.scope, parents: current.parents?.map(id => refs.get(id)) ?? '整个项目',
@@ -76,8 +82,9 @@ export function bomKnowledge(graph: BomGraph, job?: BomJob) {
       // A finished job's suggestions are in the saved links. Aborted suggestions must never be used.
       in_progress: current.status === 'running' ? current.trace?.rows.map(({ key: _, ...row }) => row) : undefined,
     } : job ? { status: job.status, scope: job.scope, message: buildSummary(job), historical: true } : undefined,
-    sheets: graph.sheets.map(({ id, number, name, file, material, version, page }) =>
-      ({ ref: refs.get(id), number, name, file, material, version, page })),
+    sheets: graph.sheets.map(({ id, number, name, file, material, version, page, measures }) =>
+      ({ ref: refs.get(id), number, name, file, material, version, page,
+        dimensions: measures?.length ? measures.map(m=>[m.kind,m.label,m.raw]) : undefined })),
     bom_relations: graph.links.map(e => {
       const { id: _, ...item } = graph.sheets[refs.get(e.parent)! - 1].items[e.index];
       return {

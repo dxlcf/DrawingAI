@@ -18,6 +18,8 @@ import type {
 import type { SearchEngine, SearchTool } from './engine.ts';
 import { filtersFrom, findPages, infer, SearchError } from './filters.ts';
 import { runSearchLoop, type Plan } from './loop.ts';
+import { toolMarkup } from '../answerGuard.ts';
+import { directLookup, mentionedNumbers } from './lookup.ts';
 
 const tools = [
   'search_structured',
@@ -175,11 +177,12 @@ export async function askSearch(
     }
   };
   const original = infer(question);
+  const numbers = mentionedNumbers(question, initialGraph.sheets);
+  if (numbers.length > 1) delete original.number;
   const seen = new Set<string>();
   const revision = initialGraph.revision;
   let hasBom = false;
   let verifiedAnswer: string | undefined;
-  let initial: SearchFilters = {};
   const topics = !body.reference && requirementTerms(question);
   const shortNames = new Map(
     initialGraph.sheets.map((s) => [s.id, sheetName({ ...s, file: s.file.split(/[\\/]/).at(-1)! })])
@@ -193,7 +196,8 @@ export async function askSearch(
       WHERE page_id=? AND (source LIKE 'technical_requirements[%'
         OR source LIKE 'standalone_texts[%' OR source LIKE 'other_tables[%' OR source LIKE 'cad[%')
       AND (${terms.map(() => 'instr(raw,?)').join(' OR ')})
-      ORDER BY CASE WHEN source LIKE 'technical_requirements[%' THEN 0
+      ORDER BY CASE WHEN instr(raw,'《') AND instr(raw,'》') THEN 3
+        WHEN source LIKE 'technical_requirements[%' THEN 0
         WHEN source LIKE 'cad[%' THEN 2 ELSE 1 END, rowid`);
     const mentions = new Set<string>();
     const selected = new Map<string, string[][]>();
@@ -274,8 +278,8 @@ export async function askSearch(
       warnings.add('补查条件无效，保留此前已核实的结果');
       return;
     }
-    if (!round) initial = { ...f, ...original };
-    const filters = { ...f, ...initial };
+    // Only user constraints persist. One tool's target is never a constraint on another.
+    const filters = { ...f, ...original };
     const key = JSON.stringify([query, filters, ...requested, plan.bom, plan.ids]);
     if (seen.has(key)) return;
     seen.add(key);
@@ -328,7 +332,9 @@ export async function askSearch(
       const material = filters.material || context.filters.material;
       const describe = (hit: (typeof result.hits)[number]) => {
         const ev = material ? hit.evidence.find((e) => e.source === 'title_block.material') : hit.evidence[0];
-        return displayName(hit.id) + (ev ? ' [证据:' + cite(ev) + ']' : '');
+        const detail = ev && /原文|用途|依据/.test(question) && ev.source.startsWith('other_tables[')
+          ? ' · ' + tableCell(ev.raw) : '';
+        return displayName(hit.id) + detail + (ev ? ' [证据:' + cite(ev) + ']' : '');
       };
       const lines = [
         (material ? '标题栏材料匹配 ' + material + ' 的图纸' : '符合条件的图纸') +
@@ -553,6 +559,11 @@ export async function askSearch(
     return refs.every((e) => versions.get(e.id) === e.version);
   };
   let reply: string | undefined;
+  if (!body.reference && !verifiedAnswer && numbers.length) {
+    verifiedAnswer = directLookup(engine,project,initialGraph,question,numbers,context.filters,steps,
+      ev => { addMatch(ev,['原文字段']); return '[证据:' + cite(ev) + ']'; });
+    if (verifiedAnswer) notify?.({type:'local',text:'按图号逐张核对原始字段 · 本地执行'});
+  }
   if (!body.reference && /^按(?:材料|材质)统计(?:项目中?的?)?图纸数量[。？?]?$/.test(question)) {
     notify?.({ type: 'local', text: '按标题栏材料统计 · 本地执行' });
     await execute({ tools: ['aggregate'], query: '' }, 0);
@@ -578,16 +589,25 @@ export async function askSearch(
         if (observations.length === offset) break;
         notify?.({ type: 'compat', label: '回传给模型的检索结果', data: observations.slice(offset) });
       }
-    } else reply = result.answer;
+    } else reply = result.answer || undefined;
   }
   if (!verifiedAnswer && !reply) {
     if (!valid()) throw new SearchError('引用的图纸已更新，请重新查询');
     notify?.({ type: 'status', message: '正在根据图纸证据组织回答' });
   }
-  const answer =
+  let answer =
     verifiedAnswer ?? reply ?? (await ask(answerPolicy, { ...context, observations, warnings: [...warnings] }, false));
+  if (toolMarkup.test(answer)) {
+    notify?.({type:'local',text:'模型输出格式异常，已停止生成。'});
+    answer = '未获得可核验的回答，请查看相关原文或缩小查询范围。';
+  }
   if (!valid()) throw new SearchError('引用的图纸已更新，请重新查询');
   const used: Evidence[] = [];
+  // Some gateways shorten citations to [n]. Bind these against the same ordered
+  // evidence as [证据:n], without rewriting field indices, links or quoted SQL results.
+  if (!verifiedAnswer && citations.length) {
+    answer = answer.replace(/(?<![\w!])\[(\d+(?:\s*[,，、]\s*\d+)*)\](?!\()/g, '[证据:$1]');
+  }
   let text = answer.replace(/\[证据[:：]([^\]]+)\]/g, (_, refs: string) => {
     return refs
       .split(/[，,、]/)

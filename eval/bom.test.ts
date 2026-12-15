@@ -8,7 +8,9 @@ import { projectSheet, reconcile } from '../server/bomRules.ts';
 import { TaskQueue } from '../server/taskQueue.ts';
 import { DrawingStore } from '../server/drawingStore.ts';
 import { bomIssues, expandBom, exportTree, visibleRows } from '../src/lib/bom.ts';
-import { bomKnowledge, buildSummary } from '../src/lib/chat.ts';
+import { bomKnowledge, buildSummary, drawingKnowledge } from '../src/lib/chat.ts';
+import { bomFacts, checkReferences, pageFacts } from '../server/knowledge.ts';
+import { itemMeasures } from '../src/lib/bomSpecs.ts';
 import { createEmptyExtraction, type BomItem, type DrawingRecord } from '../src/types/drawing.ts';
 import type { BomGraph } from '../src/types/bom.ts';
 
@@ -64,6 +66,113 @@ test('同号和版本不符不能自动选图，材料矛盾、文件名、明�
   d.extraction.title_block.material = '铝';
   assert.equal(build(p,d).links[0].status, 'review');
   assert.equal(build(p,d,drawing('D2','D')).links[0].child, undefined);
+});
+
+test('直径命中但总长冲突时停在待确认，保留直属数量，明确的人工决定优先', () => {
+  const p=drawing('总装','A',[{...item('B',2,'管'),notes:'φ104*2 L=360'}]);
+  const c=drawing('管','B',[item('X',3)]);
+  c.extraction.semantic_dimensions=['Φ104*2','320'].map((value,i)=>({
+    value,semantic_key:i?'管总长':'管径',id:'d'+i,category:'尺寸',numeric_value:null,unit:'mm',confidence:0.95,box_2d:[0,0,10,10]
+  }));
+  const g=build(p,c),edge=g.links[0];
+  assert.equal(edge.status,'review');
+  assert.match(edge.reason,/360.*320/);
+  assert.doesNotMatch(edge.candidates[0].reason,/规格相符/);
+  assert.equal(expandBom(g,p.id).summary[0].totalQuantity,2);
+  assert.equal(reconcile(g.sheets,[],new Set(),{mode:'link',key:edge.key,child:c.id})[0].status,'manual');
+  c.extraction.semantic_dimensions[1].value='360';
+  assert.equal(build(p,c).links[0].status,'auto');
+});
+
+test('材料栏与备注分开写板厚时分别核验牌号和板厚',()=>{
+  const p=drawing('总装','A',[{...item('',1,'接水盘'),material:'304-2B',notes:'φ400*δ1.5 H=55'}]);
+  const c=drawing('接水盘','B');
+  c.extraction.title_block.material='304-2B/δ1.5';
+  assert.match(build(p,c).links[0].candidates[0].reason,/材料牌号与板厚一致/);
+  c.extraction.title_block.material='304-2B/δ2';
+  assert.match(build(p,c).links[0].candidates[0].conflict!,/板厚冲突/);
+});
+
+test('单页核长度不能拿同径或总装高度作证，明确同一对象时才判断一致性',()=>{
+  const d=drawing('总装','A',[{...item('B',1,'孔管'),notes:'φ104*2 L=360'}]);
+  d.extraction.semantic_dimensions=['Φ104*2','320'].map((value,i)=>({
+    value,semantic_key:i?'总高度':'孔管直径',id:'d'+i,category:'尺寸',numeric_value:null,unit:'mm',confidence:0.95,box_2d:[0,0,10,10]
+  }));
+  const q='孔管图面长度和明细序号1的长度备注是否一致？';
+  const answer=()=>pageFacts(q,drawingKnowledge(d))!;
+  assert.match(answer(),/360[\s\S]*总高度 320[\s\S]*不能据此认定/);
+  d.extraction.semantic_dimensions[1].semantic_key='孔管总长';
+  assert.match(answer(),/长度不一致/);
+  d.extraction.semantic_dimensions[1].value='360';
+  assert.match(answer(),/两处长度一致/);
+});
+
+test('项目统计、路径数量及图纸引用依据已保存关系计算',()=>{
+  const g=build(drawing('总装','AA-01',[item('B',2),{...item('',1,'螺杆'),notes:'M8*12'}]),
+    drawing('中间件','B',[{...item('',3,'螺杆'),notes:'M8×12'},{...item('',4,'螺杆'),notes:'M8*120'}]));
+  const data=bomKnowledge(g)[0];
+  assert.match(bomFacts('项目已关联多少行，需要复核多少行？',g,data)!,/已关联 1 行，需要复核 3 行/);
+  const result=bomFacts('按 2 套 AA-01 多级展开，M8*12 螺杆一共需要多少件？',g,data)!;
+  assert.match(result,/合计 14 件/);
+  assert.match(result,/B ×2.*螺杆 ×3.*小计 12 件/);
+  assert.doesNotMatch(result,/120/);
+  assert.equal(checkReferences('[文件:不存在.dwg]',g.sheets),'（引用未核实）');
+  assert.match(checkReferences('[图号:B]',[...g.sheets,{...g.sheets[1],file:'另一个目录/同名.dwg'}]),/另一个目录/);
+  assert.equal(itemMeasures({name:'带材',notes:'展开L=432'}).length,0);
+  assert.equal(itemMeasures({name:'管',notes:'L=35 cm'}).length,0);
+});
+
+test('旧库升级校验机器字段，保留人工图号，索引同步且重复打开无额外修改',()=>{
+  const db=new DatabaseSync(':memory:');
+  const old=new DrawingStore(db);
+  for(const id of ['auto','human']){
+    const r=drawing(id,'304-2B');
+    r.extraction.title_block.material='304-2B';
+    r.sourceFormat='dwg';
+    if(id==='human')r.resultStatus='reviewed';
+    const record={...r,parseTrace:{steps:[{id:'entities',output:[['材料栏','304-2B']]}]}};
+    db.prepare('INSERT INTO drawings VALUES(?,1,?,?)').run(id,JSON.stringify(record),r.updatedAt);
+    old.projects.add(r,'default');
+    old.search.replace(r);
+  }
+  db.exec("UPDATE project_drawings SET data=json_remove(data,'$.measures')");
+  const store=new DrawingStore(db);
+  assert.equal(store.read('auto')!.extraction.title_block.part_number,'');
+  assert.equal(store.read('human')!.extraction.title_block.part_number,'304-2B');
+  assert.equal(store.read('human')!.version,1);
+  assert.equal(db.prepare("SELECT number FROM search_pages WHERE drawing='auto'").get()?.number,'');
+  assert.equal(new DrawingStore(db).read('auto')!.version,2);
+  db.close();
+});
+
+test('旧预览更新跳过校对、配对及解析中图纸，并检查出图期间发生的版本变化',async ()=>{
+  const db=new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE jobs(drawing TEXT,status TEXT)');
+  const store=new DrawingStore(db);
+  const ids=['parsed','reviewed','pair','running','edit'];
+  for (const id of ids) {
+    const r=drawing(id,id);
+    r.pdfBase64=id;
+    r.sourceFormat='dwg';
+    if (id==='reviewed') r.resultStatus='reviewed';
+    db.prepare('INSERT INTO drawings VALUES(?,1,?,?)').run(id,JSON.stringify(r),r.updatedAt);
+    store.projects.add(r,'default');
+    db.prepare('INSERT INTO dwg_preview_repairs VALUES(?,1)').run(id);
+    for(let n=0;n<(id==='pair'?2:1);n++)
+      db.prepare('INSERT INTO sources VALUES(?,?,?,?,?,?)').run(id,n,id,'',0,Buffer.from('original'));
+  }
+  db.exec("INSERT INTO jobs VALUES('running','running')");
+  const calls:string[]=[];
+  const count=await store.repairPreviews(async id=>{
+    calls.push(id);
+    if(id==='edit') db.exec("UPDATE drawings SET version=2 WHERE id='edit'");
+    return {imageDataUrl:'new',thumbnailDataUrl:'thumbnail',pdfBase64:'repaired',pageCount:1};
+  });
+  assert.equal(count,1);
+  assert.deepEqual(calls.sort(),['edit','parsed']);
+  for(const id of ids)assert.equal(store.read(id)!.pdfBase64,id==='parsed'?'repaired':id);
+  assert.equal(db.prepare('SELECT count(*) n FROM dwg_preview_repairs').get()?.n,1);
+  db.close();
 });
 
 test('人工确认跨重解析、数量变更和明细重排保留，源明细或目标版本改变后要求复核', () => {
@@ -173,7 +282,7 @@ test('独立 BOM 任务只发送选中父图的待确认候选，拒绝越界建
     const query = JSON.parse(JSON.parse(String(init.body)).messages[1].content);
     assert.equal(query.length,1);
     assert.equal(query[0].parent.number,'A');
-    const picks = [{row:0,option:12,confidence:1,reason:'无效'}, {row:0,option:0,confidence:0.9,reason:'同名'}];
+    const picks = [{row:0,decision:'recommend',choice:'0-12',confidence:1}, {row:0,decision:'recommend',choice:query[0].options[0].choice,confidence:0.9,reason:'来自另一行的说明'}];
     return Response.json({choices:[{message:{content:JSON.stringify({picks})}}]});
   });
   await add(drawing('a','A',[item('',1,'盖板'),item('B')]));
@@ -182,7 +291,7 @@ test('独立 BOM 任务只发送选中父图的待确认候选，拒绝越界建
   assert.equal((await submit(['a'])).status,202);
   const finished = await wait();
   assert.equal(finished.status,'done');
-  assert.match(finished.trace!.rows[0].result!, /90% · 同名/);
+  assert.match(finished.trace!.rows[0].result!, /90% · 明细序号 1 · 名称一致/);
   assert.equal(finished.trace!.rows.length, 1);
   assert.deepEqual(finished.trace?.counts, { checked: 2, linked: 1, pending: 1 });
   assert.equal(finished.trace?.rows[0].key, graph().links[0].key);
@@ -190,18 +299,35 @@ test('独立 BOM 任务只发送选中父图的待确认候选，拒绝越界建
   assert.match(buildSummary(finished), /已比对 1 项明细，其中 1 项有推荐子图/);
   const [context] = bomKnowledge(graph(), finished);
   assert.deepEqual(context.latest_build?.parents, [context.sheets.find(s => s.number === 'A')!.ref]);
-  assert.equal(context.bom_relations[0].candidates?.[0].ai?.reason, '同名');
+  assert.equal(context.bom_relations[0].candidates?.[0].ai?.reason, '明细序号 1 · 名称一致');
   assert.equal(context.bom_relations[0].child, undefined);
   assert.equal(context.bom_relations[1].child, context.sheets.find(s => s.number === 'B')!.ref);
   assert.equal(context.project.pending, 2);
   assert.equal(context.project.recommended, 1);
   assert.equal(calls,1);
-  assert.equal(graph().links[0].candidates[0].ai?.reason,'同名');
+  assert.equal(graph().links[0].candidates[0].ai?.reason,'明细序号 1 · 名称一致');
   assert.equal(graph().links[0].child,undefined);
   assert.equal(graph().links[1].child,'b');
   assert.ok(!graph().links[2].candidates[0].ai);
   assert.ok(!JSON.stringify(projects.list()).includes('test-only-secret'));
   assert.ok(!JSON.stringify(graph()).includes('test-only-secret'));
+});
+
+test('否定推荐、错误件号和低置信候选不入库，不计推荐数',async t=>{
+  const {add,graph,submit,wait}=await fixture(t);
+  t.mock.method(globalThis,'fetch',async()=>Response.json({choices:[{message:{content:JSON.stringify({
+    picks:[...['材料不同，证据不足放弃','件7位置与图纸吻合','同名','名称一致','同名'].map((reason,row)=>({
+      row,reason,choice:(row===4?1:row)+'-0',confidence:row===2?0.3:0.96,decision:row===3?'abstain':'recommend'
+    })), {row:3,decision:'recommend',choice:'3-0',confidence:1}]
+  })}}]}));
+  await add(drawing('assembly','A',Array.from({length:5},()=>item('',1,'骨架'))));
+  await add({...drawing('骨架','B'),id:'frame'});
+  await submit();
+  const job=await wait();
+  assert.equal(job.status,'done');
+  assert.equal(job.suggested,0);
+  assert.equal(job.completed,5);
+  assert.ok(graph().links.every(l=>!l.child && !l.candidates[0].ai));
 });
 
 test('构建中校对、取消或上游失败均保留已保存关系，过期结果不落库', async t => {
@@ -251,7 +377,7 @@ test('大批次的构建过程只保留最近 24 项，项目问答仍能追溯�
   const { add, graph, submit, wait } = await fixture(t);
   t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
     const input = JSON.parse(JSON.parse(String(init.body)).messages[1].content);
-    const picks = input.map(({ row }: { row: number }) => ({ row, option: 0, confidence: 0.8, reason: '名称匹配' }));
+    const picks = input.map(({ row }: { row: number }) => ({ row, choice: row+'-0', decision:'recommend',confidence: 0.8 }));
     return Response.json({ choices: [{ message: { content: JSON.stringify({ picks }) } }] });
   });
   await add(drawing('root', 'A', Array.from({ length: 28 }, () => item('B', 1, '盖板'))));
@@ -266,7 +392,7 @@ test('大批次的构建过程只保留最近 24 项，项目问答仍能追溯�
   assert.equal(result.completed, 28);
   const [context] = bomKnowledge(graph(), result);
   assert.equal(context.project.recommended, 28);
-  assert.equal(context.bom_relations[0].candidates?.[0].ai?.reason, '名称匹配');
+  assert.match(context.bom_relations[0].candidates?.[0].ai?.reason ?? '', /^明细序号 1 · 图号一致、图名或文件名相近/);
   assert.equal(context.project.linked, 0);
   assert.equal(context.latest_build?.parents, '整个项目');
 });

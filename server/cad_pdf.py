@@ -114,6 +114,8 @@ class Drawing(Frontend):
         ))
 
     def label(self, content, origin, angle, height, width_factor, align, dy, fit=0.0):
+        # Some MTEXT attributes retain DXF Unicode escapes after plain_text().
+        content = re.sub(r"\\U\+([0-9A-Fa-f]{4})", lambda m: chr(int(m[1], 16)), content)
         content = content.replace("∅", "Φ").replace("%%c", "Φ").replace("%%C", "Φ").strip("\x00")
         if not content.strip() or height <= 0:
             return

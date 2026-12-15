@@ -7,6 +7,8 @@ import { ProjectStore } from './projectStore.ts';
 import { ProjectError } from './bomRules.ts';
 import { DEFAULT_PROJECT } from '../src/types/bom.ts';
 import { SearchStore } from './search/store.ts';
+import { checkDrawing } from './drawingChecks.ts';
+import { repairDwgPreview } from './prepare.ts';
 
 export const SHARED = 'shared';
 class Conflict extends Error {}
@@ -26,11 +28,76 @@ export class DrawingStore {
         mime TEXT NOT NULL, modified INTEGER NOT NULL, bytes BLOB NOT NULL,
         PRIMARY KEY(drawing,position)
       );
+      CREATE TABLE IF NOT EXISTS dwg_preview_repairs (
+        drawing TEXT PRIMARY KEY, version INTEGER NOT NULL
+      );
     `);
     this.projects = new ProjectStore(db, fn => this.transaction(fn));
     this.search = new SearchStore(db, fn => this.transaction(fn), id => this.read(id));
     this.projects.onMove = id => this.search.replace(this.read(id)!);
+    const legacy = db.prepare("SELECT DISTINCT project FROM project_drawings WHERE data IS NOT NULL AND json_type(data,'$.measures') IS NULL").all();
+    for (const row of legacy) this.transaction(() => {
+      this.projects.refreshMeasures(String(row.project), id => {
+        const record = this.read(id)!;
+        const entity = record.parseTrace?.steps?.find(s=>s.id==='entities');
+        if (record.resultStatus==='parsed' && record.sourceFormat==='dwg' && entity?.output?.length) {
+          const before = JSON.stringify(record.extraction);
+          checkDrawing(record.extraction, Object.fromEntries(entity.output));
+          if (before!==JSON.stringify(record.extraction)) {
+            record.version = record.version! + 1;
+            record.updatedAt = new Date().toISOString();
+            db.prepare('UPDATE drawings SET record=?,version=version+1,updated=? WHERE id=?')
+              .run(JSON.stringify(record),record.updatedAt,id);
+            this.search.replace(record);
+          }
+          if (record.pdfBase64 && record.pageCount===1)
+            db.prepare('INSERT OR IGNORE INTO dwg_preview_repairs VALUES (?,?)').run(id,record.version!);
+        }
+        return record;
+      });
+    });
     this.search.bootstrap();
+  }
+
+  // Render outside transactions. An edit, deletion or new parse always takes priority.
+  async repairPreviews(repair = repairDwgPreview) {
+    const db = this.db;
+    const pending = db.prepare('SELECT * FROM dwg_preview_repairs').all();
+    if (!pending.length) return 0;
+    const source = db.prepare('SELECT bytes FROM sources WHERE drawing=? ORDER BY position LIMIT 2');
+    const done = db.prepare('DELETE FROM dwg_preview_repairs WHERE drawing=?');
+    const busy = db.prepare("SELECT 1 FROM jobs WHERE drawing=? AND status IN ('running','queued')");
+    let repaired = 0;
+    for (const {drawing,version} of pending) {
+      const id = String(drawing);
+      try {
+        if (busy.get(id)) continue;
+        const record = this.read(id);
+        const files = source.all(id);
+        if (!record || record.version!==version || record.resultStatus!=='parsed' || !record.pdfBase64 ||
+          record.sourceFormat!=='dwg' || files.length!==1) {
+          done.run(id);
+          continue;
+        }
+        const page = await repair(record.pdfBase64, Buffer.from(files[0].bytes as Uint8Array));
+        if (busy.get(id)) continue;
+        this.transaction(()=>{
+          if (page) {
+            const next = {...record,...page,updatedAt:new Date().toISOString(),version:record.version!+1};
+            const changed = db.prepare('UPDATE drawings SET record=?,version=?,updated=? WHERE id=? AND version=?')
+              .run(JSON.stringify(next),next.version,next.updatedAt,id,version);
+            if (changed.changes) {
+              this.search.replace(next);
+              repaired++;
+            }
+          }
+          done.run(id);
+        });
+      } catch {
+        console.warn('[DWG] 预览更新失败，已保留原预览，下次启动重试',id);
+      }
+    }
+    return repaired;
   }
 
   transaction<T>(fn: () => T): T {
@@ -157,7 +224,7 @@ export class DrawingStore {
       if (!req.body.extraction?.title_block) return void res.sendStatus(400);
       const next = {
         ...old,
-        extraction: req.body.extraction,
+        extraction: { ...req.body.extraction, review_notes: undefined },
         resultStatus: 'reviewed' as const,
         lastAttempt: undefined,
         updatedAt: new Date().toISOString(),

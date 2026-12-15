@@ -1,4 +1,8 @@
 import { once } from 'node:events';
+import { answerStream, toolMarkup } from './answerGuard.ts';
+import { bomFacts, checkReferences, pageFacts } from './knowledge.ts';
+import { bomKnowledge, type drawingKnowledge } from '../src/lib/chat.ts';
+import type { BomGraph } from '../src/types/bom.ts';
 import type { RequestHandler } from 'express';
 import { PROGRESS_MIME } from '../src/lib/progress.ts';
 import type { ChatEvent, ChatListener } from '../src/types/chat.ts';
@@ -14,7 +18,7 @@ import { askSearch } from './search/agent.ts';
 import type { SearchEngine } from './search/engine.ts';
 import { SearchError } from './search/filters.ts';
 
-async function answerFromKnowledge(body: unknown, signal: AbortSignal, notify?: ChatListener) {
+async function answerFromKnowledge(body: unknown, signal: AbortSignal, notify?: ChatListener, graph?: BomGraph) {
   const { mode, query, history, knowledgeBase, llmConfig } = body as {
     mode: 'parsing' | 'bom';
     query: string;
@@ -23,6 +27,14 @@ async function answerFromKnowledge(body: unknown, signal: AbortSignal, notify?: 
     llmConfig?: CustomLlmConfig;
   };
 
+  const page = mode === 'parsing' ? knowledgeBase?.[0] as ReturnType<typeof drawingKnowledge> : undefined;
+  const bom = graph ? knowledgeBase?.[0] as ReturnType<typeof bomKnowledge>[number] : undefined;
+  const local = bom ? bomFacts(query,graph!,bom) : page?.title_block && Array.isArray(page.semantic_dimensions)
+    && Array.isArray(page.bom_items) ? pageFacts(query,page) : undefined;
+  if (local) {
+    notify?.({type:'local',text:'按当前结构化字段核验 · 本地执行'});
+    return {answer:local};
+  }
   const corpusJson = JSON.stringify(knowledgeBase ?? []);
   const scope =
     mode === 'parsing'
@@ -42,7 +54,8 @@ ${corpusJson}
 2. 引用图纸时附带 [图号:实际图号]，使用 title_block.part_number 或 sheets.number 的精确值。无图号或图号重复时用 [文件:相对路径]，使用 file_name 或 sheets.file 的精确值，保留目录。
 3. 当用户要求对比尺寸、公差、粗糙度或材料时，请使用清晰的结构化要点或 Markdown 表格进行直观对比，并注明原始标注值（如 Φ45k6、Ra0.8）及对应的工程语义键名。
 4. bom_relations 表示当前项目中已保存的直接父子关系。只有“自动关联”和“人工确认”可以继续展开子图，按每条路径逐级相乘再合计，不重复计入子装配根节点。循环引用不计入汇总。其余状态保留直属物料数量，缺图、待确认和异常需明确说明。严禁根据同名猜测子图。
-5. 用简练中文直接给出结论和可核验的依据。多项分析最后附上简短总结。`;
+5. 用简练中文直接回答所问内容。原始标注值优先，review_notes 和待核项必须保留不确定性。禁止为不一致的标注编造解释，空白备注不得推断自制、外购或标准件。
+6. 项目计数直接取 project，禁止自行估算。子图尺寸只取该子图 dimensions，格式为 [类别,语义名称,原文]。父图明细备注不能代替图面标注。没有 ai 的候选不是推荐。不得输出工具调用。`;
 
   const openAiCfg = resolveOpenAiConfig(llmConfig);
   const messages: OpenAiChatMessage[] = [{ role: 'system', content: systemInstruction }];
@@ -60,6 +73,7 @@ ${corpusJson}
 
   const answer = await callOpenAiCompatibleChat({
     signal,
+    deterministic: true,
     onSummary: notify && ((text) => notify({ type: 'summary', text })),
     onDelta: notify && ((text) => notify({ type: 'delta', text })),
     onRetry: notify && ((message) => notify({ type: 'status', message })),
@@ -68,7 +82,9 @@ ${corpusJson}
     modelName: openAiCfg.modelName,
     messages,
   });
-  return { answer };
+  if (toolMarkup.test(answer)) throw new SearchError('模型未返回有效正文，请重试。');
+  const sheets = graph?.sheets ?? (page?.title_block ? [{number:page.title_block.part_number,file:page.file_name}] : []);
+  return { answer: sheets.length ? checkReferences(answer,sheets) : answer };
 }
 
 // Only an explicit NDJSON request changes the original JSON contract.
@@ -104,14 +120,31 @@ export function chatHandler(engine: SearchEngine, library: DrawingStore): Reques
       return res.write(JSON.stringify(event) + '\n');
     };
     let received = false;
+    const stream = () => answerStream(text => {
+      received = true;
+      write({ type:'delta', text });
+    });
+    let output = stream();
     const notify: ChatListener | undefined = streaming
       ? (event) => {
-          if (event.type === 'delta') received = true;
-          if ((event.type === 'assistant' && event.message.tool_calls?.length) || event.type === 'local') received = false;
+          if (event.type === 'delta') return output.push(event.text);
+          if ((event.type === 'assistant' && event.message.tool_calls?.length) || event.type === 'local') {
+            received = false;
+            output = stream();
+          }
           write(event);
         }
       : undefined;
     try {
+      let graph: BomGraph | undefined;
+      const scope = mode === 'bom' && req.body.knowledgeBase?.[0]?.project;
+      if (scope && typeof scope.id === 'string') {
+        if (req.get('X-Drawing-Library') !== 'shared') throw new SearchError('无法读取项目');
+        const project = library.projects.list().find(p=>p.id===scope.id);
+        if (!project || project.revision!==scope.revision) throw new SearchError('BOM 已更新，请刷新后再提问。');
+        graph = library.projects.graph(project.id);
+        req.body.knowledgeBase = bomKnowledge(graph,project.job);
+      }
       const result = search
         ? await askSearch(
             engine,
@@ -121,11 +154,14 @@ export function chatHandler(engine: SearchEngine, library: DrawingStore): Reques
             signal,
             notify
           )
-        : await answerFromKnowledge(req.body, signal, notify);
+        : await answerFromKnowledge(req.body, signal, notify, graph);
+      if (graph && library.projects.list().find(p=>p.id===graph.projectId)?.revision!==graph.revision)
+        throw new SearchError('BOM 已更新，请刷新后再提问。');
       if (signal.aborted) return;
       if (!result.answer.trim()) throw new SearchError('未收到模型回复，请重试。');
       if (!streaming) return void res.json(result);
 
+      output.finish();
       // SQL answers and non-streaming providers have no upstream deltas.
       // Group complete lines and respect backpressure on long lists.
       if (!received) {

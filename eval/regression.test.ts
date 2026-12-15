@@ -119,6 +119,23 @@ test('CAD 原文、尺寸和明细优先，模型不能通过无效 ID 编造注
   assert.deepEqual(result.technical_requirements, ['注：去毛刺。']);
   assert.equal(result.semantic_dimensions[0].numeric_value, 12);
 });
+test('图签和尺寸语义需要原始依据，保留明确图号与尺寸值', () => {
+  const page: CadPage = { sheet:'A4', title:{材料栏:'304－2B'}, texts:[], ports:[], bom:[],
+    dimensions:['Φ104*2','122','12','R8'].map((text,x)=>({text,x,y:1})) };
+  const plan = {layout:[['视图区','主视图',[0,0,900,900]]], title:{part_number:'304-2B'}, notes:[],
+    dims:[[0,'管径','尺寸'],[1,'外圆半径','尺寸'],[2,'剖面处壁厚','尺寸'],[3,'圆角半径','尺寸']]};
+  const out = assemble(page,plan);
+  assert.equal(out.title_block.part_number,'');
+  assert.equal(out.title_block.material,'304－2B');
+  assert.deepEqual(out.semantic_dimensions.map(d=>d.value),page.dimensions.map(d=>d.text));
+  for (const i of [1,2]) {
+    assert.match(out.semantic_dimensions[i].semantic_key,/待核/);
+    assert.ok(out.semantic_dimensions[i].confidence < 0.7);
+  }
+  assert.equal(out.semantic_dimensions[3].semantic_key,'圆角半径');
+  assert.equal(assemble({...page,title:{图号栏:'304-2B',材料栏:'304-2B'}},plan).title_block.part_number,'304-2B');
+  assert.equal(assemble({...page,title:{材料栏:'部件图'}},plan).title_block.material,'');
+});
 test('服务端模型别名和显式配置优先级，外部自定义 URL 不继承服务端密钥', (t) => {
   const before = process.env;
   process.env = {

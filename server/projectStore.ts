@@ -4,7 +4,7 @@ import express from 'express';
 import { DEFAULT_PROJECT, type BomDecision, type BomGraph, type BomJob, type Project } from '../src/types/bom.ts';
 import type { DrawingRecord } from '../src/types/drawing.ts';
 import { ProjectError, projectSheet, reaches, reconcile, type StoredLink } from './bomRules.ts';
-import { recommend } from './bomAgent.ts';
+import { eligible, recommend, recommendationEvidence, validRecommendation } from './bomAgent.ts';
 import type { CustomLlmConfig } from './model.ts';
 
 interface Work {
@@ -130,6 +130,36 @@ export class ProjectStore {
   private rebuild(id: string, dirty: Set<string>) {
     const graph = this.snapshot(id);
     this.persist(graph, reconcile(graph.sheets, graph.links, dirty));
+  }
+
+  // Upgrade derived fields in a single transaction. Keep explicit user decisions and
+  // only carry forward recommendations still admissible under the current rules.
+  refreshMeasures(projectId: string, read: (id: string) => DrawingRecord) {
+    const graph = this.snapshot(projectId);
+    const update = this.db.prepare('UPDATE project_drawings SET data=? WHERE drawing=?');
+    const dirty = new Set<string>();
+    for (const [i,old] of graph.sheets.entries()) {
+      if (old.measures) continue;
+      const sheet = projectSheet(read(old.id));
+      if (!sheet) continue;
+      graph.sheets[i] = sheet;
+      dirty.add(old.id);
+      update.run(JSON.stringify(sheet),old.id);
+    }
+    if (!dirty.size) return;
+    const prior = new Map(graph.links.map(l=>[l.key,l]));
+    const docs = new Map(graph.sheets.map(s=>[s.id,s]));
+    const links = reconcile(graph.sheets,graph.links,dirty);
+    for (const link of links) {
+      if (link.child || link.locked || link.status!=='review') continue;
+      const parent = docs.get(link.parent)!;
+      for (const c of link.candidates) {
+        const ai = prior.get(link.key)?.candidates.find(old=>old.id===c.id)?.ai;
+        if (ai && eligible(parent,link.index,docs.get(c.id)!,c) && validRecommendation(ai,parent.items[link.index].seq))
+          c.ai = { confidence: ai.confidence, reason: recommendationEvidence(parent.items[link.index].seq,c) };
+      }
+    }
+    this.persist(graph,links);
   }
 
   private decide(id: string, choice: BomDecision, revision: number) {

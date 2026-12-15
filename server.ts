@@ -239,6 +239,7 @@ async function startServer() {
   const host = process.env.DRAWINGAI_HOST || '127.0.0.1';
   http.listen(PORT, host, () => {
     console.log(`DrawingAI server running on http://${host}:${PORT}`);
+    void queue.library.repairPreviews().catch(() => console.warn('[DWG] 存量预览检查未完成'));
   });
 }
 

@@ -15,7 +15,7 @@ import {
 } from '@mlightcad/libredwg-web';
 
 type Point = { x: number; y: number };
-export type Mark = Point & { text: string; tag?: string; block?: string; left?: boolean };
+export type Mark = Point & { text: string; tag?: string; block?: string; left?: boolean; dimensionType?: number };
 export type PartsRow = [string, string, string, string, string, string, string, string];
 export interface CadPage {
   sheet: string;
@@ -149,7 +149,9 @@ function pageFromDatabase(db: DwgDatabase): CadPage {
     const key = JSON.stringify([x, y, text, tag]);
     if (!(x >= 0 && x <= 1000 && y >= 0 && y <= 1000) || !text || seen.has(key)) return;
     seen.add(key);
-    target.push({ x, y, text, tag, block, left });
+    const entry: Mark = { x, y, text, tag, block, left };
+    target.push(entry);
+    return entry;
   }
   for (const e of db.entities) {
     if (e.isVisible === false || hidden.has(e.layer)) continue;
@@ -177,7 +179,10 @@ function pageFromDatabase(db: DwgDatabase): CadPage {
         .join(' ');
       // Use the formatted label, including any explicit overrides and tolerances.
       const value = display || d.text;
-      if (value && !value.includes('<>')) mark(d.textPoint, value, dimensions);
+      if (value && !value.includes('<>')) {
+        const label = mark(d.textPoint, value, dimensions);
+        if (label && Number.isInteger(d.dimensionType)) label.dimensionType = d.dimensionType & 15;
+      }
     }
   }
   const bom: PartsRow[] = [],

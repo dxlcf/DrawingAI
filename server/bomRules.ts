@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { normalized as norm } from '../src/lib/bom.ts';
+import { compareMaterial, compareSpecs, sheetMeasures } from '../src/lib/bomSpecs.ts';
 import type { BomDecision, BomLink, BomSheet, Candidate } from '../src/types/bom.ts';
 import type { BomItem, DrawingRecord } from '../src/types/drawing.ts';
 
@@ -18,6 +19,7 @@ export function projectSheet(record: DrawingRecord): BomSheet | null {
     category: flags?.drawing_category?.join('、') || '',
     references: (technical_requirements ?? []).join(' ').slice(0, 4000),
     specs: (semantic_dimensions ?? []).map(d => d.value).join(' ').slice(0, 800),
+    measures: sheetMeasures(semantic_dimensions ?? []),
     items: (bom_items ?? []).map((item, i) => ({
       id: string(item.id), seq: string(item.seq) || String(i + 1), name: string(item.name),
       part_number: string(item.part_number), material: string(item.material), notes: string(item.notes),
@@ -77,22 +79,29 @@ function candidate(parent: BomSheet, item: BomItem, doc: BomSheet): Candidate | 
     score += 5;
     reasons.push('同一目录');
   }
-  if (norm(item.material) && norm(doc.material)) {
-    const same = norm(item.material) === norm(doc.material);
-    score += same ? 10 : -20;
-    reasons.push(same ? '材料一致' : '材料不同');
+  const material = compareMaterial(item,doc.material);
+  if (material && material !== '板厚冲突') {
+    score += material === '材料不同' ? -20 : 10;
+    reasons.push(material);
   }
   if (norm(item.version)) {
     const same = norm(item.version!) === norm(doc.version);
     score += same ? 10 : -25;
     reasons.push(same ? '版本一致' : '版本不符或未标注');
   }
-  const specs = (item.name + ' ' + item.notes).match(/(?:[ΦφØM]|DN)\s*\d+(?:\.\d+)?/gi);
-  if (specs?.some(s => norm(doc.specs + ' ' + doc.name).includes(norm(s)))) {
+  const checks = compareSpecs(item,doc.measures);
+  const conflicts = checks.filter(c => c.conflict).map(c =>
+    c.kind + '冲突（明细 ' + c.parent.raw + '，子图 ' + c.child.raw + '）');
+  if (material === '板厚冲突') conflicts.push('板厚冲突（明细 ' + item.material + ' ' + item.notes + '，子图 ' + doc.material + '）');
+  if (conflicts.length) {
+    reasons.push(...conflicts);
+    score -= 40;
+  } else if (checks.length) {
     score += 8;
-    reasons.push('规格相符');
+    reasons.push(checks.map(c=>c.kind).join('、') + '一致');
   }
-  return { id: doc.id, reason: reasons.join('、'), score: Math.max(1, Math.min(score, 99)) };
+  return { id: doc.id, reason: reasons.join('、'), score: Math.max(1, Math.min(score, 99)),
+    conflict: conflicts.join('，') || undefined };
 }
 
 function targetIdentity(d: BomSheet) {
@@ -159,7 +168,10 @@ function match(parent: BomSheet, index: number, key: string, docs: Map<string, B
     link.reason = '有 ' + compatible.length + ' 张同图号图纸，请核对版本和文件路径。';
   } else if (compatible.length === 1) {
     const child = compatible[0];
-    if (norm(item.material) && norm(child.material) && norm(item.material) !== norm(child.material)) {
+    const conflict = candidate(parent,item,child)?.conflict;
+    if (conflict) {
+      link.reason = '图号匹配，' + conflict + '，请核对。';
+    } else if (norm(item.material) && norm(child.material) && norm(item.material) !== norm(child.material)) {
       link.reason = '图号匹配，材料不同，请核对。';
     } else {
       link.child = child.id;

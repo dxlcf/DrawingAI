@@ -10,6 +10,7 @@ import { askAssistant } from '../src/lib/chat.ts';
 import { askSearch as askSearchClient } from '../src/lib/searchClient.ts';
 import type { ChatListener, ChatUpdate } from '../src/types/chat.ts';
 import { askSearch } from '../server/search/agent.ts';
+import { answerStream } from '../server/answerGuard.ts';
 import { SearchEngine, fuse } from '../server/search/engine.ts';
 import { findPages, infer, filtersFrom } from '../server/search/filters.ts';
 import { SearchIndexer } from '../server/search/indexer.ts';
@@ -564,6 +565,72 @@ function model(t: TestContext, outputs: unknown[]) {
   });
   return bodies;
 }
+test('工具标记跨 SSE 分片时不泄漏，正文小于号可正常显示',()=>{
+  const chunks:string[]=[];
+  const stream=answerStream(t=>chunks.push(t));
+  for(const text of ['a <',' 10','，b > 2'])stream.push(text);
+  stream.finish();
+  assert.equal(chunks.join(''),'a < 10，b > 2');
+  for(const text of ['<','tool','_call','>','参数','</tool_call>'])stream.push(text);
+  stream.finish();
+  assert.equal(chunks.join(''),'a < 10，b > 2');
+});
+
+test('模型简写证据号时按引用顺序重新编号，保留重复引用和真实字段下标',async t=>{
+  const {add,engine,library}=setup(t);
+  add(drawing('AA-01'));
+  model(t,[{tools:['search_structured'],filters:{number:'AA-01'}},
+    '依据 [2]、[1]、[证据:2]，字段 items[0]，无效 [999]']);
+  const result=await askSearch(engine,'default',()=>library.projects.graph('default'),
+    {query:'查找 AA-01',llmConfig},signal);
+  assert.equal(result.answer,'依据 [证据:1]、[证据:2]、[证据:1]，字段 items[0]，无效 （引用无效）');
+  assert.equal(result.citations.length,2);
+  assert.notEqual(result.citations[0].id,result.citations[1].id);
+});
+
+test('父图明细与子图总长核对时，分别引用本行和子图标注，顺序可互换',async t=>{
+  const {add,engine,library}=setup(t);
+  const a=drawing('A-1'),b=drawing('B-2');
+  a.extraction.bom_items=[{id:'x',part_number:'B-2',seq:'8',name:'圆管',quantity:1,notes:'L=360',
+    material:'',unit_weight:''}];
+  b.extraction.semantic_dimensions=[{...dim('320'),semantic_key:'管总长'}];
+  add(a);add(b);
+  const result=await askSearch(engine,'default',()=>library.projects.graph('default'),
+    {query:'子图 B-2 的总长和 A-1 的明细序号8长度一致吗？',llmConfig},signal);
+  assert.match(result.answer,/360.*320.*不一致.*40/);
+  assert.deepEqual(result.citations.map(c=>[c.drawing,c.source]),[['A-1','bom_items[0]'],['B-2','semantic_dimensions[0]']]);
+});
+
+test('跨图补查允许切换本轮图号，界面范围始终有效，工具文本不进入回答', async t=>{
+  const {add,engine,library}=setup(t);
+  add(drawing('AA-01')); add(drawing('BB-02'));
+  const calls=model(t,[{tools:['search_structured'],filters:{number:'AA-01'}},
+    {tools:['search_structured'],filters:{number:'BB-02'}},'<tool_call><function=search_fulltext></tool_call>',
+    '两张图纸均有记录。']);
+  const result=await askSearch(engine,'default',()=>library.projects.graph('default'),
+    {query:'比较 AA-01 和 BB-02 的工艺',llmConfig},signal);
+  assert.match(JSON.parse(calls[2]).messages.at(-1).content,/BB-02/);
+  assert.match(result.answer,/两张图纸均有记录/);
+  assert.doesNotMatch(result.answer,/tool_call|<function/);
+  assert.deepEqual(result.matches.map(m=>m.evidence.drawing),['AA-01','BB-02']);
+});
+
+test('明确多图标题栏查询按每个图号核对，保留筛选，缺图不编造',async t=>{
+  const {add,engine,library}=setup(t);
+  add(drawing('AA-01')); add(drawing('BB-02','铜'));
+  const calls=model(t,[]);
+  const query='图号 AA-01 与图号 BB-02 各自的图名和材料是什么？';
+  const ask=(filters={})=>askSearch(engine,'default',()=>library.projects.graph('default'),{query,filters,llmConfig},signal);
+  const both=await ask();
+  assert.match(both.answer,/AA-01.*304/);
+  assert.match(both.answer,/BB-02.*铜/);
+  assert.deepEqual([...new Set(both.citations.map(c=>c.drawing))].sort(),['AA-01','BB-02']);
+  const scoped=await ask({material:'铜'});
+  assert.doesNotMatch(scoped.answer,/304/);
+  assert.match(scoped.answer,/未找到/);
+  assert.equal(calls.length,0);
+});
+
 test('工艺问题逐图核对原文，遵守项目和材料范围，排除摘要与无关明细', async (t) => {
   const { add, engine, library } = setup(t);
   const a = drawing('A');

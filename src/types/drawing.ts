@@ -81,6 +81,7 @@ export interface LayoutRegion {
 }
 
 export interface DrawingExtractionResult {
+  review_notes?: string[];
   layout_regions: LayoutRegion[]; // 版面解析：图面宏观功能分区
   title_block: TitleBlock;
   bom_items: BomItem[];

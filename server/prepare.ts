@@ -7,7 +7,7 @@ import type { PageData, TaskInput } from '../src/lib/parseQueue.ts';
 import type { AppSettings, DrawingExtractionResult } from '../src/types/drawing.ts';
 import { CadError, convertDwg } from './cad.ts';
 import { type CustomLlmConfig } from './model.ts';
-import type { Progress } from './progress.ts';
+import { Progress } from './progress.ts';
 
 export interface AnalysisInput {
   imageBase64: string;
@@ -91,6 +91,35 @@ function thumbnail(canvas: Canvas) {
   return thumb.toDataURL('image/jpeg', 0.84);
 }
 
+function pageImages(canvas: Canvas, pageCount: number) {
+  return { imageDataUrl: canvas.toDataURL('image/png'), thumbnailDataUrl: thumbnail(canvas), pageCount };
+}
+
+// Only regenerate single-page DWG previews containing undecoded CAD text.
+export async function repairDwgPreview(saved: string, source: Buffer) {
+  const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  async function inspect(pdf: Buffer) {
+    const task = getDocument({ data: new Uint8Array(pdf), useSystemFonts: true });
+    try {
+      const doc = await task.promise;
+      if (doc.numPages !== 1) return;
+      const page = await doc.getPage(1);
+      const { items } = await page.getTextContent();
+      const text = items.map(i => 'str' in i ? i.str : '').join('');
+      return { text, escaped: /\\U\+[0-9A-F]{4}/i.test(text) };
+    } finally {
+      await task.destroy();
+    }
+  }
+  if (!(await inspect(Buffer.from(saved,'base64')))?.escaped) return;
+  const progress = new Progress();
+  const pdf = await convertDwg(source, progress);
+  const result = await inspect(pdf);
+  if (!result?.text.trim() || result.escaped) throw new Error('转换后的图面文字未通过检查');
+  const { canvas, pageCount } = await renderPdf(pdf, 1, 2400, progress.signal);
+  return { ...pageImages(canvas, pageCount), pdfBase64: pdf.toString('base64') };
+}
+
 export async function prepareDrawing(item: WorkItem, progress: Progress) {
   const { input, files, settings } = item;
   const { format, fileName, paired, page } = input;
@@ -127,7 +156,7 @@ export async function prepareDrawing(item: WorkItem, progress: Progress) {
         ? await renderPdf(pdf, page, format === 'dwg' ? 2400 : 1800, progress.signal)
         : { canvas: await renderImage(png ?? source, format === 'image' ? fileName : 'page.png'), pageCount: 1 };
       progress.signal.throwIfAborted();
-      return { imageDataUrl: canvas.toDataURL('image/png'), thumbnailDataUrl: thumbnail(canvas), pageCount };
+      return pageImages(canvas, pageCount);
     } catch {
       throw new CadError(422, '无法生成图纸预览，请检查文件和页码。');
     }

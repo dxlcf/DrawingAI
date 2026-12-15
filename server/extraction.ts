@@ -2,6 +2,7 @@ import { callOpenAiCompatibleChat, extractJsonObject, type Usage } from './model
 import type { DrawingExtractionResult } from '../src/types/drawing.ts';
 import { resultSummary } from '../src/lib/progress.ts';
 import { Progress } from './progress.ts';
+import { checkDrawing } from './drawingChecks.ts';
 
 export interface DrawingInput {
   imageDataUrl?: string;
@@ -326,7 +327,7 @@ export async function analyzeBaseline(
   return progress.run(
     'merge',
     '校验字段并归一化标注坐标',
-    () => normalizeExtraction(extractJsonObject(rawText)),
+    () => checkDrawing(normalizeExtraction(extractJsonObject(rawText))),
     resultSummary
   );
 }

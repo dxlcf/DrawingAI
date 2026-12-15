@@ -2,6 +2,7 @@ import type { ChatListener, FunctionCall, ToolMessage } from '../../src/types/ch
 import type { SearchFilters } from '../../src/types/search.ts';
 import { ModelError, requestChatCompletion, type OpenAiChatMessage } from '../model.ts';
 import { SearchError } from './filters.ts';
+import { toolMarkup } from '../answerGuard.ts';
 
 export interface Plan {
   tools?: string[];
@@ -98,6 +99,11 @@ export async function runSearchLoop(options: {
       if (!round && error instanceof ModelError && [400, 422].includes(error.status) &&
           /tool|function.call/i.test(error.message)) return { compatible: true } as const;
       throw error;
+    }
+    if (!assistant.tool_calls && toolMarkup.test(assistant.content ?? '')) {
+      if (!round) return { compatible: true } as const;
+      notify?.({ type: 'local', text: '模型未给出有效正文，改用已查到的证据组织回答。' });
+      return { answer: '' };
     }
     messages.push(assistant);
     notify?.({ type: 'assistant', message: assistant });
