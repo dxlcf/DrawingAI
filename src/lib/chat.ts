@@ -125,7 +125,7 @@ export async function requestChat<T extends { answer: string }>(
     }
     if (event.type === 'error') throw new Error(event.message);
     if (event.type === 'result') return checked(event.result);
-    if (event.type === 'delta' || event.type === 'status') notify?.(event);
+    if (['delta', 'status', 'summary', 'turn', 'assistant', 'tool', 'local', 'compat'].includes(event.type)) notify?.(event);
   }
   throw new Error('回答传输中断，请重试。');
 }

@@ -7,7 +7,10 @@ import type { AppSettings, DrawingRecord, RagMessage } from '../types/drawing';
 import { askAssistant, citationMatches, type ChatMode } from '../lib/chat';
 import { askSearch, type SearchContext } from '../lib/searchClient';
 import type { SearchAnswer } from '../types/search';
-import type { ChatListener } from '../types/chat';
+import type { ChatListener, ChatTraceEvent } from '../types/chat';
+import { AgentTrace } from './AgentTrace';
+
+type Message = RagMessage & { result?: SearchAnswer; trace?: ChatTraceEvent[]; interrupted?: string };
 
 export interface ChatSettings {
   settings: AppSettings;
@@ -63,41 +66,54 @@ export function ChatSidebar({ open, onClose, ...props }: Props & { open: boolean
 
 export function AiChatPanel(props: Props) {
   const { mode, scope, prompts, disabledReason, settings, onOpenSettings, onClose, children } = props;
-  const [messages, setMessages] = useState<(RagMessage & { result?: SearchAnswer })[]>([]);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [trace, setTrace] = useState<ChatTraceEvent[]>([]);
   const [draft, setDraft] = useState('');
   const [question, setQuestion] = useState('');
   const [error, setError] = useState('');
   const [partial, setPartial] = useState('');
   const [stage, setStage] = useState('');
-  const [stopped, setStopped] = useState(false);
   const follow = useRef(true);
   const request = useRef<AbortController | null>(null);
   const stream = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const isSearch = mode === 'search';
   const latest = useRef<HTMLDivElement>(null);
-  const sending = !!question && !error && !stopped;
+  const sending = !!question && !error;
+  const visible: Message[] = question ? [...messages,
+    { id: 'u-' + messages.length, role: 'user', text: question, timestamp: '' },
+    { id: 'm-' + messages.length, role: 'model', text: partial, trace, timestamp: '' },
+  ] : messages;
 
   useEffect(() => () => request.current?.abort(), []);
   useLayoutEffect(() => {
     const el = stream.current;
     if (!el || !follow.current) return;
     if (latest.current && !question && isSearch) {
-      // Keep the conclusion visible even when the answer is longer than the viewport.
+      // Start at the user's question so the first turn remains visible.
       el.scrollTop += latest.current.getBoundingClientRect().top - el.getBoundingClientRect().top - 16;
     } else el.scrollTop = messages.length || question ? el.scrollHeight : 0;
-  }, [messages, question, error, isSearch, partial, stage, stopped]);
+  }, [messages, question, error, trace, partial, stage, isSearch]);
+
+  // Keep interrupted turns visible, but never feed partial or unverified answers
+  // back to the model as conversation history.
+  function rememberInterruption(reason: string) {
+    if (!partial && !trace.length) return;
+    const timestamp = new Date().toISOString();
+    setMessages(visible.map((m, i) => i < messages.length ? m : { ...m, timestamp, interrupted: reason }));
+  }
 
   function cancel(clear = false) {
     request.current?.abort();
     request.current = null;
-    if (!clear && !draft) setDraft(question);
-    setStopped(!clear && !!partial);
-    if (clear || !partial) {
-      setQuestion('');
-      setPartial('');
-      follow.current = true;
+    if (!clear) {
+      if (!draft) setDraft(question);
+      rememberInterruption('已停止生成，以上内容不完整');
     }
+    setQuestion('');
+    setPartial('');
+    setTrace([]);
+    follow.current = true;
     setError('');
   }
 
@@ -107,13 +123,15 @@ export function AiChatPanel(props: Props) {
     const controller = new AbortController();
     request.current = controller;
     follow.current = true;
-    setStopped(false);
+    if (error) rememberInterruption(error);
     setPartial('');
+    setTrace([]);
     setStage(waiting[mode]);
     setError('');
     setQuestion(query);
     if (query === draft.trim()) setDraft('');
     const timestamp = new Date().toISOString();
+    let events: ChatTraceEvent[] = [];
     let buffer = '';
     let shown = 0;
     let painting: Promise<void> | undefined;
@@ -133,12 +151,29 @@ export function AiChatPanel(props: Props) {
     const notify: ChatListener = event => {
       if (request.current !== controller) return;
       if (event.type === 'status') return setStage(event.message);
+      if (event.type !== 'delta') {
+        // A streamed assistant prefix may turn out to precede tool calls.
+        // Its text now lives on the assistant message, not in the final answer.
+        if ((event.type === 'assistant' && event.message.tool_calls) || event.type === 'local') {
+          shown = 0;
+          buffer = '';
+          setPartial('');
+        }
+        if (event.type === 'turn') setStage('等待第 ' + event.round + ' 轮模型响应');
+        const last = events.at(-1);
+        events = event.type === 'summary' && last?.type === 'summary'
+          ? [...events.slice(0, -1), { type: 'summary', text: last.text + event.text }]
+          : [...events, event];
+        setTrace(events);
+        return;
+      }
       buffer += event.text;
       painting ??= paint();
     };
     try {
-      const result = props.search ? await askSearch(props.search, query, messages, settings.llm, controller.signal, notify) : undefined;
-      const answer = result?.answer ?? await askAssistant(mode, query, messages, props.getKnowledgeBase?.() ?? [], settings.llm, controller.signal, notify);
+      const history = messages.filter(m => !m.interrupted);
+      const result = props.search ? await askSearch(props.search, query, history, settings.llm, controller.signal, notify) : undefined;
+      const answer = result?.answer ?? await askAssistant(mode, query, history, props.getKnowledgeBase?.() ?? [], settings.llm, controller.signal, notify);
       if (controller.signal.aborted) return;
       // Older servers may still send a single JSON response.
       if (!buffer) buffer = answer;
@@ -146,9 +181,10 @@ export function AiChatPanel(props: Props) {
       if (shown < buffer.length && !document.hidden && smooth) await (painting ?? paint());
       if (controller.signal.aborted) return;
       setPartial('');
+      setTrace([]);
       setMessages(prev => [...prev,
         { id: 'u-' + prev.length, role: 'user', text: query, timestamp },
-        { id: 'm-' + prev.length, role: 'model', text: answer, result, timestamp: new Date().toISOString() },
+        { id: 'm-' + prev.length, role: 'model', text: answer, result, trace: events, timestamp: new Date().toISOString() },
       ]);
       setQuestion('');
     } catch (err) {
@@ -205,7 +241,7 @@ export function AiChatPanel(props: Props) {
           <h2 className="text-sm font-semibold text-slate-900">{isSearch ? 'AI 图纸助手' : <>AI 助手 <span className="font-normal text-slate-400">/</span> {titles[mode]}</>}</h2>
           <p className="mt-0.5 truncate text-[11px] text-slate-500" title={scope}>{scope}</p>
         </div>
-        {(messages.length > 0 || error || stopped) && <button type="button" className="icon-action" aria-label="新建对话" title="清空问答，保留任务记录"
+        {(messages.length > 0 || error) && <button type="button" className="icon-action" aria-label="新建对话" title="清空问答，保留任务记录"
           disabled={sending} onClick={() => { cancel(true); setMessages([]); setDraft(''); input.current?.focus(); }}>
           <MessageSquarePlus className="size-4" />
         </button>}
@@ -239,19 +275,19 @@ export function AiChatPanel(props: Props) {
           </div>
         )}
         <div role="log" aria-label="问答记录" className="space-y-4">
-          {messages.map((m,i) => <div key={m.id} ref={i === messages.length - 2 ? latest : undefined}>
-            {m.result && <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-              <Sparkles size={15} className="text-blue-600" />图纸助手
-              <CopyAnswer result={m.result} drawings={props.drawings} />
+          {visible.map((m,i) => <div key={m.id} ref={i === visible.length - 2 ? latest : undefined}>
+            {m.trace && <AgentTrace events={m.trace} steps={m.result?.steps} running={i >= messages.length && sending} />}
+            {m.role === 'model' && m.text && <div
+              className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+              <Sparkles size={15} className="text-blue-600" />{isSearch ? '图纸助手' : 'AI 助手'}回复
+              {m.result && <CopyAnswer result={m.result} drawings={props.drawings} />}
             </div>}
             {m.result?.warnings.map(w=><p key={w} className="mb-1 text-xs text-amber-700">{w}</p>)}
-            {m.role === 'user' ? userBubble(m.text) : <Answer excerpts={m.result?.excerpts} compact={!!m.result} text={m.text}
+            {m.role === 'user' ? userBubble(m.text) : m.text && <Answer excerpts={m.result?.excerpts} compact={!!m.result} text={m.text}
               citation={(part,key,named)=>citation(part,key,m.result,named)} />}
-            {m.result && <details className="mt-3 border-t border-slate-100 pt-2 text-[11px] text-slate-500">
-              <summary className="cursor-pointer hover:text-blue-700">检索过程 · {m.result.steps.length} 项操作 · {m.result.citations.length} 条引用</summary>
-              <ol className="mt-1 space-y-1 border-l-2 border-blue-100 pl-2">
-                {m.result.steps.map((s,i)=><li key={i}><span className="mr-1 font-medium text-slate-700" title={s.tool}>{toolNames[s.tool]||s.tool}</span>{s.detail}</li>)}
-              </ol>
+            {m.role === 'model' && m.interrupted && <p className="mt-2 text-xs text-slate-500">{m.interrupted}</p>}
+            {m.result && !!m.result.matches.length && <details className="mt-3 border-t border-slate-100 pt-2 text-[11px] text-slate-500">
+              <summary className="cursor-pointer hover:text-blue-700">相关图纸 · {m.result.matches.length} 张 · {m.result.citations.length} 条引用</summary>
               {m.result.matches.map(({evidence,channels})=>{
                 const record=props.drawings.find(d=>d.id===evidence.drawing);
                 if(!record||record.version!==evidence.version) return null;
@@ -264,11 +300,6 @@ export function AiChatPanel(props: Props) {
               })}
             </details>}
           </div>)}
-          {question && userBubble(question)}
-          {partial && <div aria-busy={sending}>
-            <Answer text={partial} citation={() => null} />
-            {stopped && <p className="mt-2 text-xs text-slate-500">已停止生成，以上内容不完整</p>}
-          </div>}
           {sending && <div role="status" className="flex items-center gap-2 text-xs text-slate-500">
             <Loader2 className="size-4 animate-spin text-blue-600" />{partial ? '正在生成回答' : stage}…
           </div>}
@@ -307,9 +338,6 @@ export function AiChatPanel(props: Props) {
     </aside>
   );
 }
-
-const toolNames: Record<string,string> = { search_structured:'条件筛选',search_fulltext:'关键词',search_semantic:'文本向量',
-  search_visual:'整图检索',query_bom:'装配关系',aggregate:'汇总',get_evidence:'证据核对',rerank:'重排',refine:'补充检索' };
 
 // Render only the supported formatting and citations, never HTML from a model.
 function Answer({

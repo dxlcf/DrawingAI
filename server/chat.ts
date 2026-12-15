@@ -60,6 +60,7 @@ ${corpusJson}
 
   const answer = await callOpenAiCompatibleChat({
     signal,
+    onSummary: notify && ((text) => notify({ type: 'summary', text })),
     onDelta: notify && ((text) => notify({ type: 'delta', text })),
     onRetry: notify && ((message) => notify({ type: 'status', message })),
     baseUrl: openAiCfg.baseUrl,
@@ -106,6 +107,7 @@ export function chatHandler(engine: SearchEngine, library: DrawingStore): Reques
     const notify: ChatListener | undefined = streaming
       ? (event) => {
           if (event.type === 'delta') received = true;
+          if ((event.type === 'assistant' && event.message.tool_calls?.length) || event.type === 'local') received = false;
           write(event);
         }
       : undefined;

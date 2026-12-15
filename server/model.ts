@@ -2,6 +2,7 @@ import dns from 'dns/promises';
 import net from 'net';
 import { streamLines } from '../src/lib/progress.ts';
 import type { ModelHooks } from './progress.ts';
+import type { AssistantMessage, FunctionCall, ToolMessage } from '../src/types/chat.ts';
 
 export interface CustomLlmConfig {
   provider?: 'openai_compatible';
@@ -110,10 +111,10 @@ type OpenAiMessageContent =
       | { type: 'image_url'; image_url: { url: string; detail?: 'high' | 'low' | 'auto' } }
     >;
 
-export interface OpenAiChatMessage {
+export type OpenAiChatMessage = AssistantMessage | ToolMessage | {
   role: 'system' | 'user' | 'assistant';
   content: OpenAiMessageContent;
-}
+};
 
 export interface Usage {
   prompt: number;
@@ -121,16 +122,24 @@ export interface Usage {
   model: string;
 }
 
-// Forward only public answer text, never reasoning, tool calls or raw provider events.
+// Only opt in to an explicit public summary, never raw provider reasoning.
+function publicSummary(value: unknown) {
+  if (typeof value === 'string') return value;
+  if (!Array.isArray(value)) return '';
+  return value.filter(p => p?.type === 'summary_text' && typeof p.text === 'string').map(p => p.text).join('');
+}
+
 export async function readModelStream(
   body: ReadableStream<Uint8Array>,
   onChars?: (n: number) => void,
-  onDelta?: (text: string) => void
+  onDelta?: (text: string) => void,
+  onSummary?: (text: string) => void
 ) {
   let content = '';
   let model: string | undefined;
   let usage: { prompt_tokens?: number; completion_tokens?: number } | undefined;
   let ended = false;
+  const calls = new Map<number, FunctionCall>();
   for await (const line of streamLines(body)) {
     if (!line.startsWith('data:')) continue;
     const value = line.slice(5).trim();
@@ -144,6 +153,18 @@ export async function readModelStream(
     if (part.model) model = part.model;
     if (part.usage) usage = part.usage;
     const choice = part.choices?.[0];
+    for (const fragment of choice?.delta?.tool_calls ?? []) {
+      const index = fragment.index ?? 0;
+      if (!Number.isInteger(index) || index < 0 || (fragment.type && fragment.type !== 'function'))
+        throw new Error('无法识别的工具调用分片');
+      const call = calls.get(index) ?? { id: '', type: 'function', function: { name: '', arguments: '' } };
+      if (fragment.id) call.id = fragment.id;
+      call.function.name += fragment.function?.name ?? '';
+      call.function.arguments += fragment.function?.arguments ?? '';
+      calls.set(index, call);
+    }
+    const summary = publicSummary(choice?.delta?.reasoning_summary);
+    if (summary) onSummary?.(summary);
     const delta = choice?.delta?.content;
     const text = Array.isArray(delta)
       ? delta.filter(part => part?.type === 'text' && typeof part.text === 'string').map(part => part.text).join('')
@@ -155,22 +176,34 @@ export async function readModelStream(
     }
     if (choice?.finish_reason) ended = true;
   }
-  if (!ended || !content) throw new Error('模型输出流意外中断，未收到完整结果。');
-  return { model, usage, choices: [{ message: { content } }] };
+  if (!ended || (!content && !calls.size)) throw new Error('模型输出流意外中断，未收到完整结果。');
+  const tool_calls = [...calls].sort(([a], [b]) => a - b).map(([, call]) => call);
+  const message = calls.size ? { content: content || null, tool_calls } : { content };
+  return { model, usage, choices: [{ message }] };
 }
 
-export async function callOpenAiCompatibleChat(
-  options: ModelHooks & {
-    baseUrl: string;
-    apiKey: string;
-    modelName: string;
-    messages: OpenAiChatMessage[];
-    expectJson?: boolean;
-    maxTokens?: number;
-    deterministic?: boolean;
-    onDelta?: (text: string) => void;
-  }
-): Promise<string> {
+type ChatOptions = ModelHooks & {
+  baseUrl: string;
+  apiKey: string;
+  modelName: string;
+  messages: OpenAiChatMessage[];
+  expectJson?: boolean;
+  maxTokens?: number;
+  deterministic?: boolean;
+  onDelta?: (text: string) => void;
+  onSummary?: (text: string) => void;
+};
+
+export async function callOpenAiCompatibleChat(options: ChatOptions): Promise<string> {
+  const message = await requestChatCompletion(options);
+  if (message.tool_calls) throw new Error('模型返回了未请求的工具调用');
+  return message.content?.trim() ?? '';
+}
+
+export async function requestChatCompletion(options: ChatOptions & {
+  tools?: { type: 'function'; function: { name: string; description: string; parameters: object } }[];
+  toolChoice?: 'required' | 'auto';
+}): Promise<AssistantMessage> {
   const validatedUrl = await validateExternalApiUrl(options.baseUrl);
   const endpoint = buildChatCompletionsEndpoint(validatedUrl);
   const model = options.modelName.trim();
@@ -184,11 +217,16 @@ export async function callOpenAiCompatibleChat(
   }
 
   let streaming = !!(options.onChars || options.onDelta);
+  let toolChoice = options.toolChoice;
   const doRequest = async (withJsonMode: boolean) => {
     const body: Record<string, unknown> = {
       model,
       messages: options.messages,
     };
+    if (options.tools) {
+      body.tools = options.tools;
+      if (toolChoice) body.tool_choice = toolChoice;
+    }
     if (withJsonMode) {
       body.response_format = { type: 'json_object' };
     }
@@ -232,32 +270,52 @@ export async function callOpenAiCompatibleChat(
 
       const data =
         resp.body && resp.headers.get('content-type')?.includes('text/event-stream')
-          ? await readModelStream(resp.body, options.onChars, options.onDelta)
+          ? await readModelStream(resp.body, options.onChars, options.onDelta, options.onSummary)
           : await resp.json();
       options.onUsage?.({
         prompt: Number(data.usage?.prompt_tokens || 0),
         completion: Number(data.usage?.completion_tokens || 0),
         model: data.model || model,
       });
-      const choice = data?.choices?.[0]?.message?.content;
+      const message = data?.choices?.[0]?.message;
+      const summary = publicSummary(message?.reasoning_summary);
+      if (summary) options.onSummary?.(summary);
+      const choice = message?.content;
       let content = '';
       if (typeof choice === 'string') {
         content = choice;
       } else if (Array.isArray(choice)) {
         content = choice
-          .map((part: { type?: string; text?: string }) => (typeof part?.text === 'string' ? part.text : ''))
+          .map((part: { type?: string; text?: string }) =>
+            (!part?.type || part.type === 'text' || part.type === 'output_text') && typeof part?.text === 'string' ? part.text : '')
           .join('');
       }
       if (!streaming || !resp.headers.get('content-type')?.includes('text/event-stream')) {
         options.onChars?.(content.length);
       }
-      return { ok: true as const, content: content.trim() };
+      const reply: AssistantMessage = { role: 'assistant', content: choice == null ? null : content };
+      if (message?.tool_calls?.length) {
+        const ids = new Set<string>();
+        reply.tool_calls = message.tool_calls.map((call: FunctionCall) => {
+          if (call.type !== 'function' || typeof call.id !== 'string' || !call.id || ids.has(call.id) ||
+              typeof call.function?.name !== 'string' || typeof call.function.arguments !== 'string')
+            throw new Error('模型返回的工具调用不完整');
+          ids.add(call.id);
+          return { id: call.id, type: 'function', function: { name: call.function.name, arguments: call.function.arguments } };
+        });
+      }
+      return { ok: true as const, reply };
     } finally {
       clearTimeout(timer);
     }
   };
 
   let result = await doRequest(Boolean(options.expectJson));
+  if (!result.ok && options.tools && [400, 422].includes(result.status) && /tool_choice/i.test(result.detail)) {
+    toolChoice = undefined;
+    options.onRetry?.('网关不支持指定工具选择方式，正在使用默认方式');
+    result = await doRequest(false);
+  }
   if (
     !result.ok &&
     streaming &&
@@ -301,7 +359,7 @@ export async function callOpenAiCompatibleChat(
     throw new ModelError(result.status, `自定义模型接口返回错误 (HTTP ${result.status})：${result.detail}`);
   }
 
-  return result.content;
+  return result.reply;
 }
 
 export function extractJsonObject(rawText: string): Record<string, unknown> {

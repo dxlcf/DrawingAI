@@ -8,7 +8,7 @@ import { DrawingStore } from '../server/drawingStore.ts';
 import { chatHandler } from '../server/chat.ts';
 import { askAssistant } from '../src/lib/chat.ts';
 import { askSearch as askSearchClient } from '../src/lib/searchClient.ts';
-import type { ChatListener } from '../src/types/chat.ts';
+import type { ChatListener, ChatUpdate } from '../src/types/chat.ts';
 import { askSearch } from '../server/search/agent.ts';
 import { SearchEngine, fuse } from '../server/search/engine.ts';
 import { findPages, infer, filtersFrom } from '../server/search/filters.ts';
@@ -336,7 +336,7 @@ const llmConfig = { baseUrl: 'https://8.8.8.8/v1', apiKey: 'test', modelName: 't
 // Exercise the real HTTP stream and client decoder. Only the upstream model is stubbed.
 async function chatServer(
   t: TestContext,
-  provider: (body: { stream?: boolean; response_format?: unknown }, signal: AbortSignal) => Response
+  provider: (body: { stream?: boolean; response_format?: unknown; tools?: unknown[]; messages: unknown[]; tool_choice?: string }, signal: AbortSignal) => Response
 ) {
   const { engine, library, add } = setup(t);
   add(drawing('A'));
@@ -365,18 +365,20 @@ const sse = (data: string) => new TextEncoder().encode('data: ' + data + '\r\n\r
 const delta = (content: string) => sse(JSON.stringify({ choices: [{ delta: { content } }] }));
 
 test(
-  '三个问答窗口均在模型结束前收到正文，检索规划及推理不外发，结束后替换引用',
+  '三个问答窗口在模型结束前收到摘要和正文，隐藏内部推理和原始规划，结束后替换引用',
   { timeout: 8000 },
   async (t) => {
     let upstream: ReadableStreamDefaultController<Uint8Array>;
     let plans = 0;
     await chatServer(t, (body) => {
-      if (body.response_format) {
-        assert.ok(!body.stream);
-        const plan = plans++
-          ? { tools: [] }
-          : { tools: ['search_structured'], filters: { number: 'A' }, query: '' };
-        return Response.json({ choices: [{ message: { content: JSON.stringify(plan) } }] });
+      if (body.tools && !plans++) {
+        assert.equal(body.tool_choice, 'required');
+        return Response.json({ choices: [{ message: {
+          role: 'assistant', content: '先核对图号 A。', reasoning_content: '内部规划',
+          tool_calls: [{ id: 'call_A', type: 'function', function: {
+            name: 'search_structured', arguments: '{"filters":{"number":"A"}}',
+          } }],
+        } }] });
       }
       assert.equal(body.stream, true);
       return new Response(
@@ -384,6 +386,8 @@ test(
           start(controller) {
             upstream = controller;
             controller.enqueue(sse('{"choices":[{"delta":{"reasoning_content":"内部信息"}}]}'));
+            controller.enqueue(sse('{"choices":[{"delta":{"reasoning_summary":"核对"}}]}'));
+            controller.enqueue(sse('{"choices":[{"delta":{"reasoning_summary":[{"type":"summary_text","text":"图名"}]}}]}'));
             controller.enqueue(delta('图纸'));
             // Do not emit another byte until the client has received the first text.
           },
@@ -393,7 +397,9 @@ test(
     });
     for (const mode of ['parsing', 'bom', 'search'] as const) {
       const chunks: string[] = [];
+      const events: ChatUpdate[] = [];
       const listener: ChatListener = (event) => {
+        events.push(event);
         if (event.type !== 'delta') return;
         chunks.push(event.text);
         if (chunks.length === 1) {
@@ -407,13 +413,78 @@ test(
         assert.equal(out.answer, '图纸端盖[证据:1]');
         assert.equal(out.citations[0].drawing, 'A');
         assert.equal(plans, 2);
+        const messages = events.filter(e => e.type === 'assistant' || e.type === 'tool').map(e => e.message);
+        assert.deepEqual(messages.map(m => m.role), ['assistant', 'tool', 'assistant']);
+        assert.equal(messages[0].content, '先核对图号 A。');
+        assert.equal(messages[2].content, '图纸端盖[证据:2]');
+        assert.deepEqual(events.filter(e => e.type === 'turn').map(e => e.round), [1, 2]);
       } else {
         assert.equal(await askAssistant(mode, '图名', [], [], config, signal, listener), '图纸端盖');
       }
       assert.deepEqual(chunks, ['图纸', mode === 'search' ? '端盖[证据:2]' : '端盖']);
+      assert.deepEqual(events.filter(e => e.type === 'summary').map(e => e.text), ['核对', '图名']);
+      assert.doesNotMatch(JSON.stringify(events), /内部信息|内部规划|reasoning_content|apiKey/);
     }
   }
 );
+
+test('同轮流式调用按 index 拼接，展示消息与下一轮上下文一致', async t => {
+  const requests: unknown[][] = [];
+  await chatServer(t, body => {
+    requests.push(body.messages);
+    if (requests.length > 1) return Response.json({ choices: [{ message: { content: '端盖[证据:1]' } }] });
+    assert.ok(body.tools?.length);
+    const parts = [
+      { content: '正在查询端盖。', reasoning_content: '内部信息' },
+      { tool_calls: [
+        { index: 0, id: 'a1', type: 'function', function: { name: 'search_fulltext', arguments: '{"que' } },
+        { index: 1, id: 'b2', type: 'function', function: { name: 'search_structured', arguments: '{"filters":' } },
+      ] },
+      { tool_calls: [{ index: 1, function: { arguments: '{"number":"A"}}' } }] },
+      { tool_calls: [{ index: 0, function: { arguments: 'ry":"端盖"}' } }] },
+    ];
+    const data = parts.map(delta => 'data: ' + JSON.stringify({ choices: [{ delta }] })).join('\n\n');
+    return new Response(data + '\n\ndata: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+  });
+  const events: ChatUpdate[] = [];
+  const result = await askSearchClient(context, '查找端盖', [], config, signal, e => events.push(e));
+  const messages = events.filter(e => e.type === 'assistant' || e.type === 'tool').map(e => e.message);
+  assert.deepEqual(requests[1].slice(2), messages.slice(0, -1));
+  assert.deepEqual(messages[0], { role: 'assistant', content: '正在查询端盖。', tool_calls: [
+    { id: 'a1', type: 'function', function: { name: 'search_fulltext', arguments: '{"query":"端盖"}' } },
+    { id: 'b2', type: 'function', function: { name: 'search_structured', arguments: '{"filters":{"number":"A"}}' } },
+  ] });
+  assert.deepEqual(messages.filter(m => m.role === 'tool').map(m => m.tool_call_id), ['a1', 'b2']);
+  assert.match(messages[1].content!, /端盖/);
+  assert.equal(result.answer, '端盖[证据:1]');
+  assert.doesNotMatch(JSON.stringify(events), /内部信息/);
+});
+
+test('不支持工具时明确标出 JSON 兼容模式，不生成伪造的调用', async t => {
+  let rounds = 0;
+  await chatServer(t, body => {
+    if (body.tools) return Response.json({ error: { message: 'tools unsupported' } }, { status: 400 });
+    const content = body.response_format
+      ? JSON.stringify(rounds++ ? { tools: [] } : { tools: ['search_fulltext'], query: '端盖' })
+      : '端盖[证据:1]';
+    return Response.json({ choices: [{ message: { content } }] });
+  });
+  const events: ChatUpdate[] = [];
+  const result = await askSearchClient(context, '查找端盖', [], config, signal, e => events.push(e));
+  assert.ok(events.some(e => e.type === 'local' && e.text.includes('兼容模式')));
+  assert.ok(!events.some(e => e.type === 'tool'));
+  assert.equal(result.citations[0].drawing, 'A');
+});
+
+test('本地统计不虚构模型轮次或工具调用', async (t) => {
+  await chatServer(t, () => assert.fail('本地统计不需要模型'));
+  const events: ChatUpdate[] = [];
+  const out = await askSearchClient(context, '按材料统计项目中的图纸数量', [], config, signal, e => events.push(e));
+  const trace = events.filter(e => e.type !== 'status' && e.type !== 'delta');
+  assert.deepEqual(trace.map(e => e.type), ['local']);
+  assert.deepEqual(out.steps.map(s => s.tool), ['search_structured', 'aggregate', 'get_evidence']);
+  assert.equal(events.filter(e => e.type === 'delta').map(e => e.text).join(''), out.answer);
+});
 
 test('停止回答会中止上游，流中断不能提交半截答案，旧客户端仍收到 JSON', { timeout: 8000 }, async (t) => {
   let aborted!: () => void;
@@ -458,10 +529,12 @@ test('本地核验回答也分段传输，模型不支持流式时可回退并�
   await chatServer(t, (body) => {
     calls++;
     if (body.stream) return Response.json({ error: { message: 'stream is unsupported' } }, { status: 400 });
-    return Response.json({ choices: [{ message: { content: '兼容\n回复' } }] });
+    return Response.json({ choices: [{ message: { content: '兼容\n回复', reasoning_summary: '公开摘要' } }] });
   });
   const chunks: string[] = [];
+  const events: ChatUpdate[] = [];
   const listen: ChatListener = (e) => {
+    events.push(e);
     if (e.type === 'delta') chunks.push(e.text);
   };
   const out = await askSearchClient(context, '哪些图纸有表面处理或防腐要求？', [], config, signal, listen);
@@ -469,19 +542,25 @@ test('本地核验回答也分段传输，模型不支持流式时可回退并�
   assert.ok(chunks.length > 1);
   assert.equal(chunks.join(''), out.answer);
   assert.equal(out.excerpts?.[0].refs[0], 1);
+  assert.ok(events.some(e => e.type === 'local'));
   chunks.length = 0;
   assert.equal(await askAssistant('bom', '兼容', [], [], config, signal, listen), '兼容\n回复');
   assert.deepEqual(chunks, ['兼容\n', '回复']);
+  assert.ok(events.some(e => e.type === 'summary' && e.text === '公开摘要'));
   assert.equal(calls, 2);
 });
 function model(t: TestContext, outputs: unknown[]) {
   const bodies: string[] = [];
   t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
     bodies.push(String(init.body));
-    const result = outputs.shift();
-    return Response.json({
-      choices: [{ message: { content: typeof result === 'string' ? result : JSON.stringify(result) } }],
-    });
+    const result = outputs.shift() as string | { tools: string[]; [k: string]: unknown };
+    if (typeof result === 'string') return Response.json({ choices: [{ message: { content: result } }] });
+    const { tools, ...args } = result;
+    return Response.json({ choices: [{ message: { role: 'assistant', content: null,
+      tool_calls: tools.map((name, i) => ({
+        type: 'function', id: 'call_' + bodies.length + '_' + i, function: { name, arguments: JSON.stringify(args) },
+      })),
+    } }] });
   });
   return bodies;
 }
@@ -560,8 +639,7 @@ test('技术问题误选装配图工具时仍查找原文，不直接返回装�
   const { add, engine, library } = setup(t);
   add(drawing('A'));
   const calls = model(t, [
-    { tools: ['query_bom', 'aggregate'], bom: 'assemblies', query: '', filters: { name: '装配图' } },
-    { tools: [] },
+    { tools: ['query_bom'], bom: 'assemblies', query: '', filters: { name: '装配图' } },
     '端盖的焊缝需抛光。[证据:1]',
   ]);
   const out = await askSearch(
@@ -639,13 +717,19 @@ test('Agent 核对引用、补查不超过两轮，多级 BOM 按实际用量计
     { tools: ['get_evidence'], ids: [2] },
     '见原文[证据:1,2] [证据:9999]',
   ]);
+  const events: ChatUpdate[] = [];
   const out = await askSearch(
     engine,
     'default',
     () => library.projects.graph('default'),
     { query: '汇总图号 A 的用量', llmConfig },
-    signal
+    signal,
+    event => events.push(event)
   );
+  const messages = events.filter(e => e.type === 'assistant' || e.type === 'tool').map(e => e.message);
+  assert.deepEqual(messages.map(m => m.role), ['assistant', 'tool', 'assistant', 'tool', 'assistant', 'tool', 'assistant']);
+  for (let i = 1; i < calls.length; i++)
+    assert.deepEqual(JSON.parse(calls[i]).messages.slice(2), messages.slice(0, 2 * i));
   assert.equal(calls.length, 4);
   assert.ok(calls[3].includes('totalMaterials'));
   assert.equal(out.steps.filter((s) => s.tool === 'refine').length, 2);
