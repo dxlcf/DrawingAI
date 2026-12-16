@@ -51,7 +51,7 @@ bun run build
 
 “原始 DWG”使用浏览器 WebGL 2 和 WebAssembly。首次打开时从同一服务加载 `/cad.html`、`/cad/` 下的 Worker、WASM 和中文字体。反向代理需转发这些路径，保留运行时的 MLightCAD 包。Windows 优先使用 Noto Sans SC 常规 OTF，再查找可变 TTF。Linux 使用上文的 Noto Sans SC 字体路径。没有合适的系统字体时，设置 `DWG_VIEWER_FONT_PATH` 后重启服务。该文件会完整提供给能访问服务的浏览器，请使用允许分发的字体。`DWG_FONT_PATH` 仅用于服务端 PDF 生成。
 
-预览不调用模型。
+**上传前确认模型配置。** 预览本身不调用模型。单独上传 DWG 时，若识别到多个图框，系统会[自动拆图](usage.md#多图框拆图)并提交分图解析，即使“其他文件上传后自动解析”已关闭。任务执行时会向配置的模型服务发送分图图像和提取的文字，可能按多次请求计费。
 
 在“系统设置 → 视觉模型”填写你所用服务的 API 地址、API Key 和模型 ID，测试后保存。配置保存在当前浏览器中。部署者也可通过环境变量 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 和 `OPENAI_MODEL_NAME`（或 `OPENAI_MODEL`）提供连接信息，浏览器填写的值优先。
 

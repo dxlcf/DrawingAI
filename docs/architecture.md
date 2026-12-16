@@ -35,7 +35,8 @@ flowchart LR
 ## 一张图纸如何进入检索结果
 
 1. **保存原件。** [图纸库](../server/drawingStore.ts)将文件与记录写入 SQLite。图纸版本用于防止旧页面覆盖新校对，项目关系版本单独管理 BOM 决策。
-2. **准备页面。** [页面处理](../server/prepare.ts)按输入格式生成预览。DWG 由[独立进程](../server/cad-worker.ts)读取实体，通过管道把 DXF 交给 [Python 渲染器](../server/cad_pdf.py)。配对 PNG 可直接用作页图。
+   单独上传 DWG 时，[图纸管理页](../src/components/DrawingManagementView.tsx)先保存原件，再检测图框。识别到多个图框后，浏览器按[图幅规则](../src/lib/drawingSheet.ts)筛选分图，创建独立记录并提交分图任务。各记录通过 [`dwgSheet`](api.md) 引用同一原件，分别维护校对版本和检索索引。
+2. **准备页面。** [页面处理](../server/prepare.ts)按输入格式生成预览。DWG 由[独立进程](../server/cad-worker.ts)读取实体，通过管道把 DXF 交给 [Python 渲染器](../server/cad_pdf.py)。分图任务从库内读取原件，按图框标识生成对应页图并提取实体。配对 PNG 可直接用作页图。
 3. **解析与定位。** [联合解析](../server/agent.ts)结合 CAD 文字与图像。页面定位、尺寸框和检索引用共用[图纸数据类型](../src/types/drawing.ts)，坐标约定见[接口参考](api.md#cad-转换)。
 4. **建立索引。** [索引存储](../server/search/store.ts)维护结构化字段、全文索引和向量任务。[后台索引器](../server/search/indexer.ts)处理向量，查询时再检查项目归属和记录版本。
 
