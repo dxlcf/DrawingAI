@@ -88,11 +88,11 @@ export class PreviewJob {
     throw new Error('解析进度连接中断，未收到最终结果。');
   }
 
-  private async convertDwg(file: File) {
+  private async convertDwg(file: File, key?: string) {
     const data = new FormData();
     data.append('file', file, file.name);
     this.step('decode', 'running', '正在提交 DWG 文件');
-    const res = await fetch('/api/convert/dwg-to-pdf', {
+    const res = await fetch('/api/convert/dwg-to-pdf' + (key ? '?frame=' + encodeURIComponent(key) : ''), {
       method: 'POST',
       body: data,
       signal: this.signal,
@@ -141,7 +141,7 @@ export class PreviewJob {
           this.step('pdf', 'done', '矢量 PDF · ' + formatBytes(viewerPdf.size));
           blob = viewerPdf;
         } else {
-          blob = await this.convertDwg(file);
+          blob = await this.convertDwg(file, record.dwgSheet?.key);
         }
       } else if (kind === 'dxf') {
         this.step('dxf', 'running', '读取文字实体并生成 PDF');

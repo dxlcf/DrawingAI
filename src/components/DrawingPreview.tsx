@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Download, FileScan, RefreshCw, X } from 'lucide-react';
+import { cachedPdf, rememberPdf, useQuickDwg } from '../lib/dwgPreview';
 import { PreviewJob } from '../lib/previewJob';
 import { hasResult } from '../lib/drawingLibrary';
 import { useDrawingPage } from '../lib/useDrawingPage';
@@ -14,19 +15,7 @@ interface Props {
   onOpen: (record: DrawingRecord, start: boolean) => Promise<boolean>;
   busy: boolean;
   submissionError: string;
-}
-
-async function loadDwgView(file: File, signal: AbortSignal) {
-  const body = new FormData();
-  body.append('file', file);
-  const response = await fetch('/api/convert/dwg-view', { method: 'POST', body, signal });
-  const result = await response.json();
-  if (!response.ok || !result.svg) throw new Error(result.error || '无法读取原始 DWG。');
-  // Keep untrusted drawing content in image context only.
-  const image = new Image();
-  image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(result.svg);
-  await image.decode();
-  return image.src;
+  onSplit?: () => void;
 }
 
 function exportViewerPdf(viewer: Window, signal: AbortSignal): Promise<Blob> {
@@ -60,26 +49,36 @@ function downloadOriginal(file: File) {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
-export function DrawingPreview({ record, onClose, onOpen, busy, submissionError }: Props) {
+export function DrawingPreview({ record, onClose, onOpen, busy, submissionError, onSplit }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [trace, setTrace] = useState<ParseTrace>();
   const [error, setError] = useState('');
   const source = record.sourceFormat === 'dwg' ? record.sourceFiles?.[0] : undefined;
   const paired = record.sourceFiles?.length === 2;
-  const standalone = !!source && !paired;
-  const [ready, setReady] = useState(!standalone && record.imageDataUrl ? record : undefined);
+  const standalone = !!source && !paired && !record.dwgSheet;
+  const searchKey = record.dwgSheet?.key ?? 'search';
+  const [ready, setReady] = useState(() => record.imageDataUrl && (!standalone || record.pdfBase64)
+    ? record : source && !paired ? cachedPdf(record, searchKey) : undefined);
   const [view, setView] = useState<'pdf' | 'dwg' | 'search'>('pdf');
   const original = view === 'dwg';
-  const [vector, setVector] = useState<DrawingRecord>();
+  const [vector, setVector] = useState(() => standalone ? cachedPdf(record, 'vector') : undefined);
   const [exportFailed, setExportFailed] = useState(false);
   const viewer = useRef<HTMLIFrameElement>(null);
-  const [status, setStatus] = useState<'idle' | 'loading' | 'ready' | 'fallback'>(standalone ? 'loading' : 'idle');
-  const [dwgImage, setDwgImage] = useState('');
-  const [dwgError, setDwgError] = useState('');
+  const [status, setStatus] = useState<'idle' | 'loading' | 'ready' | 'fallback'>(standalone && !vector ? 'loading' : 'idle');
   const [generation, setGeneration] = useState(0);
   const fallback = status === 'fallback' || exportFailed;
   const useVector = standalone && !fallback && view !== 'search';
   const page = useDrawingPage(useVector ? vector : ready);
+  const sheet = useMemo(() => {
+    if (!record.dwgSheet) return;
+    const [x, y, w, h] = record.dwgSheet.key.split(',').map(Number);
+    if ([x, y, w, h].every(Number.isFinite) && w > 0 && h > 0)
+      return { origin: { x, y }, w, h, sheet: '' };
+  }, [record.dwgSheet]);
+  const pending = !original && !page.displayed && !error && !paired;
+  const quick = useQuickDwg((original && status === 'fallback') ||
+    (pending && !record.imageDataUrl && (!record.dwgSheet || sheet)) ? source : undefined, original ? undefined : sheet);
+  const interim = pending && (record.imageDataUrl || quick?.url);
 
   useEffect(() => {
     const modal = dialog.current!;
@@ -104,29 +103,20 @@ export function DrawingPreview({ record, onClose, onOpen, busy, submissionError 
   }, [status]);
 
   useEffect(() => {
-    if (!source || !original || status !== 'fallback' || dwgImage) return;
-    const controller = new AbortController();
-    setDwgError('');
-    loadDwgView(source, controller.signal).then((url) => {
-      if (!controller.signal.aborted) setDwgImage(url);
-    }).catch(() => {
-      if (!controller.signal.aborted) setDwgError('无法显示 DWG，请下载原件用 CAD 软件打开。');
-    });
-    return () => controller.abort();
-  }, [source, original, status, dwgImage]);
-
-  useEffect(() => {
-    if (!standalone || status !== 'ready') return;
+    if (!standalone || status !== 'ready' || vector) return;
     const preview = new PreviewJob(record.fileName, () => {});
     exportViewerPdf(viewer.current!.contentWindow!, preview.signal)
       .then(pdf => preview.prepare(record, pdf))
       .then(draft => {
-        if (!preview.signal.aborted) setVector(draft);
+        if (!preview.signal.aborted) {
+          rememberPdf(draft, 'vector');
+          setVector(draft);
+        }
       }).catch(() => {
         if (!preview.signal.aborted) setExportFailed(true);
       });
     return () => preview.stop();
-  }, [record, standalone, status, generation]);
+  }, [record, standalone, status, generation, vector]);
 
   const needSearchable = standalone && (fallback || view === 'search');
   useEffect(() => {
@@ -134,16 +124,20 @@ export function DrawingPreview({ record, onClose, onOpen, busy, submissionError 
     setError('');
     const preview = new PreviewJob(record.fileName, setTrace);
     preview.prepare(record).then((draft) => {
-      if (!preview.signal.aborted) setReady(draft);
+      if (!preview.signal.aborted) {
+        if (source && !paired) rememberPdf(draft, searchKey);
+        setReady(draft);
+      }
     }).catch((err) => {
       if (preview.signal.aborted) return;
       if (record.imageDataUrl) setReady(record);
       setError(preview.failure(err).error || '无法生成预览。');
     });
     return () => { preview.stop(); };
-  }, [record, standalone, needSearchable, ready]);
+  }, [record, standalone, needSearchable, ready, source, paired, searchKey]);
 
-  const image = original ? dwgImage : page.displayed?.imageDataUrl;
+  const image = original ? quick?.url : page.displayed?.imageDataUrl || interim || undefined;
+  const dwgError = quick && !quick.url ? '无法显示 DWG，请下载原件用 CAD 软件打开。' : '';
   const failure = original ? dwgError : useVector ? '' : error;
   const generating = useVector && !vector;
 
@@ -155,9 +149,9 @@ export function DrawingPreview({ record, onClose, onOpen, busy, submissionError 
         <header className="mb-3 flex items-center gap-3 pl-1">
           <h2 className="text-sm font-semibold">图纸预览</h2>
           <span className="hidden sm:block truncate text-xs text-slate-500">{record.fileName}</span>
-          <button className="action-primary ml-auto" disabled={busy || page.loading || (!showResult && !page.displayed)}
+          <button className="action-primary ml-auto" disabled={busy || page.loading || (!showResult && !page.displayed && !interim)}
             onClick={async () => {
-              const target = showResult ? record : page.displayed;
+              const target = showResult || interim ? record : page.displayed;
               if (target && await onOpen(target, !showResult)) onClose();
             }}>
             <FileScan className="size-4" />
@@ -169,8 +163,8 @@ export function DrawingPreview({ record, onClose, onOpen, busy, submissionError 
           <div className="mb-2 flex flex-wrap items-center gap-2 text-xs">
             <div role="group" aria-label="预览方式" className="inline-flex rounded-lg bg-slate-100 p-1">
               {(['pdf', 'dwg', 'search'] as const).map(tab => {
-                if (tab === 'search' && (paired || (fallback && view !== 'search'))) return null;
-                const name = tab === 'dwg' ? '原始 DWG' : tab === 'search' ? '可搜索 PDF' : paired ? '配对 PNG' : 'PDF 预览';
+                if (tab === 'search' && (record.dwgSheet || paired || (fallback && view !== 'search'))) return null;
+                const name = tab === 'dwg' ? '原始 DWG' : tab === 'search' ? '可搜索 PDF' : paired ? '配对 PNG' : record.dwgSheet ? '分图 PDF' : 'PDF 预览';
                 return <button key={tab} aria-pressed={view === tab} onClick={() => {
                   if (tab === 'dwg' && (status === 'idle' || status === 'fallback')) setStatus('loading');
                   setView(tab);
@@ -180,9 +174,11 @@ export function DrawingPreview({ record, onClose, onOpen, busy, submissionError 
                 </button>;
               })}
             </div>
-            {standalone && status === 'ready' && view !== 'search' && (
+            {standalone && onSplit && <button className="rounded-md bg-blue-50 px-3 py-2 font-medium text-blue-700 hover:bg-blue-100" disabled={busy} onClick={onSplit}>识别图框并拆图</button>}
+            {standalone && (status === 'ready' || vector) && view !== 'search' && (
               <button className="inline-flex cursor-pointer items-center gap-1 text-slate-600 hover:text-blue-700 disabled:opacity-50"
                 disabled={generating} onClick={() => {
+                  if (status === 'idle') setStatus('loading');
                   setVector(undefined);
                   setExportFailed(false);
                   setGeneration(n => n + 1);
@@ -198,8 +194,10 @@ export function DrawingPreview({ record, onClose, onOpen, busy, submissionError 
             </button>
           </div>
         )}
+        {interim && <p className="mb-2 text-xs text-slate-500">快速预览 · 正在准备高清 PDF，完成后自动切换</p>}
+        {!interim && record.dwgSheet && <p className="mb-2 text-xs text-slate-500">{original ? '原始 DWG 包含全部图框' : '图框 ' + record.dwgSheet.index + ' · 可搜索 PDF，仅解析本图框'}</p>}
         {original && <p className="mb-2 text-xs text-slate-500">{status === 'fallback' ? 'MLightCAD 加载失败，已切换至简化二维视图' : 'MLightCAD · 只读视图'}</p>}
-        {!original && standalone && <p className="mb-2 text-xs text-slate-500">
+        {!interim && !original && standalone && <p className="mb-2 text-xs text-slate-500">
           {fallback ? 'MLightCAD 导出不可用，已切换至服务端 PDF' : useVector
             ? 'MLightCAD · 黑白矢量 PDF，文字为轮廓' : '服务端生成 · 可搜索文字，排版可能与 DWG 视图不同'}
         </p>}
