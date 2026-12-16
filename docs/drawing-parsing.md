@@ -56,7 +56,7 @@ flowchart TD
 | 节点 | 执行者与输入 | 产物和下一步 |
 | --- | --- | --- |
 | `input` | 服务端按清单读取任务文件，检查 DWG 文件头与配对大小 | 独立 DWG 进入 `decode`，DXF 进入 `dxf`，其他输入直接进入 `preview` |
-| `decode` → `pdf` | [CAD 子进程](../server/cad.ts)读取主图框和图元，传输 DXF 给 Python 绘图 | 单页 PDF，供 `preview` 渲染。此时尚未识别标注的工程含义 |
+| `decode` → `pdf` | [CAD 子进程](../server/cad.ts)读取指定图框或默认主图框和图元，传输 DXF 给 Python 绘图 | 单页 PDF，供 `preview` 渲染。此时尚未识别标注的工程含义 |
 | `dxf` | 本地转换器读取 DXF 实体并出图 | PDF、文字上下文和实体数，交给 `preview` |
 | `preview` | 服务端渲染指定页或解码图片，提取文字位置和轮廓 | 页面数据供展示，解析输入决定走 `entities` 或 `vision` |
 | `entities` | [parseDwg](../server/cad.ts)再次读取原始 DWG，提取图签、明细与标注 | 得到 `CadPage`，启动 `layout` 和 `semantic` |
@@ -88,11 +88,13 @@ flowchart TD
 
 | 输入 | 页面来源 | 解析时还能利用什么 |
 | --- | --- | --- |
-| 独立 DWG | LibreDWG 读取主图框并生成 DXF，ezdxf 展开图元，ReportLab 绘制矢量 PDF，再渲染为 PNG | 满足下方条件时读取原始 DWG 实体，否则使用页图和可用的 PDF 文字 |
+| 独立 DWG | LibreDWG 读取选定图框或默认主图框并生成 DXF，ezdxf 展开图元，ReportLab 绘制矢量 PDF，再渲染为 PNG | 满足下方条件时读取原始 DWG 实体，否则使用页图和可用的 PDF 文字 |
 | 同目录同名 DWG + PNG | 直接使用配对 PNG，跳过 PDF 转换 | 从 DWG 读取实体。配对前应确认两份文件对应同一图幅和版本 |
 | PDF | PDF.js 渲染选定页 | 可用的文字层、文字位置和图面轮廓。扫描页可能没有文字层 |
 | DXF | 提取文字并生成 PDF，再渲染页面 | DXF 文字上下文、可用的 PDF 文字和图面轮廓 |
 | 图片 | 解码原图，TIFF 读取首帧 | 以图像和图面轮廓为主 |
+
+**多图框 DWG。** 分图记录以模型空间原点和宽高标识图框。生成 PDF、提取实体和补充检索标注时均从原件重新匹配同一图框，找不到时停止该步骤。页内坐标相对所选图框归一化。每个分图都有自己的记录 ID、校对版本、明细和索引。
 
 **DWG 分流规则。** 独立 DWG 生成的页面总数为 1 且原文件不超过 15 MiB 时，任务会带入 DWG 实体。配对任务使用单页 PNG，两个文件合计不得超过 24 MiB，不单独套用 15 MiB 门槛。超过配对上限会拒绝任务。独立 DWG 超过实体读取门槛但能成功出图时，仍可走整页视觉解析。
 

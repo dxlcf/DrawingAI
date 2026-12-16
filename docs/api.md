@@ -22,11 +22,14 @@ CAD 就绪时返回 `ok: true`。新库的项目列表含 `id` 为 `default` 的
 | 请求 | 返回 |
 | --- | --- |
 | `GET /api/convert/health` | 本地解析引擎、PDF 依赖与字体的就绪状态 |
+| `POST /api/convert/dwg-sheets` | 返回 `{ sheets: [...] }`，每项包含图框标识 `key`、图幅 `sheet`、模型空间左下角 `origin`、宽高 `w` 和 `h`、图号 `number` 和图名 `name`。未识别到图框时数组为空 |
 | `POST /api/convert/dwg-to-json` | 图幅、图签、明细行、管口明细、文字、尺寸标注 |
 | `POST /api/convert/dwg-view` | 返回 JSON 的 `svg` 字段，MLightCAD 无法加载时使用的简化二维视图，直接从原始 DWG 实体生成，不依赖 PDF。仅作为图片加载，不将图纸内容插入页面 DOM |
 | `POST /api/convert/dwg-to-pdf` | 服务端单页矢量 PDF，嵌入可搜索的中文文字。浏览器默认的 MLightCAD 轮廓 PDF 在本地生成，不走此接口 |
 
-三个 POST 接口均接收 `multipart/form-data` 的 `file` 字段，单个文件上限 50 MB，无需模型密钥。以下 PowerShell 7 示例使用本地评测样本。仓库不含原图，请替换为自己的 DWG 路径。
+将原 DWG 与选中项的 `key` 一起传给 `dwg-to-pdf` 或 `dwg-to-json`，使用查询参数 `?frame=<URL 编码的 key>`。省略时仍按主图处理，找不到指定图框时返回 422。分图记录通过 `dwgSheet` 保存原件 ID（`parentId`）、图框标识（`key`）和展示序号（`index`，从 1 开始）。共享库任务以已存记录中的图框标识为准。
+
+四个 POST 接口均接收 `multipart/form-data` 的 `file` 字段，单个文件上限 50 MB，无需模型密钥。以下 PowerShell 7 示例使用本地评测样本。仓库不含原图，请替换为自己的 DWG 路径。
 
 ```powershell
 $base = 'http://localhost:3001/api/convert'
@@ -65,7 +68,11 @@ Invoke-WebRequest "$base/dwg-to-pdf" -Method Post -Form @{file=$file} -OutFile "
 | `POST /:id/bom/stop` | 传入任务 ID `job` 取消等待或停止执行 |
 | `POST /:id/bom/decision` | 提交 `revision` 和 `choice`，后者包含明细 `key`、`mode`（`link`、`leaf`、`reset`），关联时另传子图 ID `child` |
 
+创建分图时向 `POST /api/drawings` 提交带有 `dwgSheet` 的新记录，`info` 为 `[]`，省略 `files`。服务端检查原图与分图的项目归属，同一项目不重复拆出同一原图的同一图框。读取 `GET /api/drawings/:id?source=reference` 时，独立 DWG 的 `files[0].original` 为共享原件 ID，不返回 Base64。用当前有效记录的 `GET /api/drawings/:id/source` 获取原件二进制内容。不带查询参数时仍返回完整原件。
+
 ## 解析任务
+
+共享库分图任务在对应的 `inputs` 项中设置 `storedSheet: true`，无需为此项上传文件，执行时读取库内原件及图框。
 
 查看[解析流程与接口选择](drawing-parsing.md#接口选择)，区分本地转换、单次模型调用和共享库后台任务。
 

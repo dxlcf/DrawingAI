@@ -106,11 +106,11 @@ export class SearchIndexer {
   private async enrich(drawing: string, pageId: string, signal: AbortSignal) {
     const { db } = this.store;
     try {
-      const bytes = db.prepare('SELECT bytes FROM sources WHERE drawing=? AND position=0').get(drawing)?.bytes;
+      const bytes = db.prepare('SELECT bytes FROM drawing_sources WHERE drawing=? AND position=0').get(drawing)?.bytes;
       const source = bytes
         ? Buffer.from(bytes as Uint8Array)
         : Buffer.from(this.store.read(drawing)?.dwgBase64 || '', 'base64');
-      const cad = await parseDwg(source, signal);
+      const cad = await parseDwg(source, signal, this.store.read(drawing)?.dwgSheet?.key);
       signal.throwIfAborted();
       if (!db.prepare('SELECT 1 FROM search_pages WHERE id=?').get(pageId)) return;
       this.store.transaction(() => {

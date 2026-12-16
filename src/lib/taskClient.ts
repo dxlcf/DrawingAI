@@ -34,7 +34,9 @@ export function submitTasks(
       drawingId: record.id, fileName, format: sourceFormat, paired: false,
       page: page ?? (retry || records.length > 1 ? record.lastAttempt?.page : undefined) ?? record.activePage ?? 1,
     };
-    if (sourceFiles?.length) {
+    if (record.dwgSheet) {
+      input.storedSheet = true;
+    } else if (sourceFiles?.length) {
       input.paired = sourceFiles.length === 2;
       for (const file of sourceFiles) body.append('files', file, file.name);
     } else if (record.dwgBase64) {

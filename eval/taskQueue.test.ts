@@ -15,6 +15,7 @@ import { analyzeBaseline } from '../server/extraction.ts';
 import { callOpenAiCompatibleChat, ModelError } from '../server/model.ts';
 import { Progress } from '../server/progress.ts';
 import { mountParseTasks } from '../server/taskRoutes.ts';
+import { DrawingStore } from '../server/drawingStore.ts';
 import { TaskQueue } from '../server/taskQueue.ts';
 import { createEmptyExtraction, type AppSettings } from '../src/types/drawing.ts';
 import type { TaskInput, TaskSnapshot } from '../src/lib/parseQueue.ts';
@@ -453,4 +454,52 @@ test('共享库持久化原件与结果，无浏览器确认也可重启读取�
   await fetch(after+'?legacy=1',{headers,method:'POST',body:form});
   assert.equal((await fetch(after+'sample',{headers})).status,404);
   assert.equal(queue.snapshot('shared').jobs.length,0);
+
+  // A split sheet must remain usable independently of the original record.
+  const putDwg = async (id: string, key?: string, content = 'AC1027sample') => {
+    const data = new FormData();
+    data.append('record', JSON.stringify({ ...record, id, fileName: id + '.dwg', sourceFormat: 'dwg',
+      dwgSheet: key ? { parentId: 'original', key, index: 1 } : undefined }));
+    data.append('info', JSON.stringify(content ? [{ name: 'original.dwg', modified: 1234 }] : []));
+    if (content) data.append('files', new Blob([content]), 'original.dwg');
+    return (await fetch(after, { method: 'POST', headers, body: data })).status;
+  };
+  assert.equal(await putDwg('original'), 201);
+  assert.equal(await putDwg('different', '0,0,210,297', 'AC1027other'), 409);
+  assert.equal(await putDwg('sheet1', '0,0,210,297'), 201);
+  assert.equal(await putDwg('duplicate', '0,0,210,297'), 409);
+  const db = queue.library.search.db;
+  const copies = () => db.prepare('SELECT count(*) n FROM sources').get()!.n;
+  assert.equal(copies(), 1);
+  assert.equal(await putDwg('sheet2', '240,0,210,297', ''), 201);
+  assert.equal(copies(), 1);
+  assert.equal((await fetch(after+'original', { method: 'DELETE', headers: { ...headers, 'If-Match': '1' } })).status, 204);
+  const child = await (await fetch(after+'sheet1', { headers })).json();
+  assert.equal(child.record.dwgSheet.key, '0,0,210,297');
+  assert.equal(Buffer.from(child.files[0].data,'base64').toString(), 'AC1027sample');
+  assert.equal(queue.library.read('sheet2')?.dwgSheet?.key, '240,0,210,297');
+  assert.equal(copies(), 1);
+  const ref = await (await fetch(after+'sheet1?source=reference', { headers })).json();
+  assert.equal(ref.files[0].original, 'original');
+  assert.equal(ref.files[0].data, undefined);
+  assert.equal(await (await fetch(after+'sheet1/source', { headers })).text(), 'AC1027sample');
+  assert.equal((await fetch(after+'original/source', { headers })).status, 404);
+
+  // Recreate a legacy library with two copies and an already deleted parent.
+  db.exec(`INSERT INTO sources SELECT drawing,position,name,mime,modified,bytes FROM drawing_sources;
+    DELETE FROM sheet_sources;
+    DELETE FROM sources WHERE drawing='original';
+    DELETE FROM drawing_migrations WHERE name='shared-dwg-v1'`);
+  assert.equal(copies(), 2);
+  const migrated = new DrawingStore(db);
+  assert.equal(copies(), 1);
+  assert.equal(migrated.read('original'), undefined);
+  assert.equal(migrated.sourceBytes('sheet1').toString(), 'AC1027sample');
+  assert.equal(migrated.sourceBytes('sheet2').toString(), 'AC1027sample');
+  assert.equal(migrated.read('sheet1')?.version, 1);
+  const removeSheet = (id: string) => fetch(after + id, { method: 'DELETE', headers: { ...headers, 'If-Match': '1' } });
+  assert.equal((await removeSheet('sheet1')).status, 204);
+  assert.equal(copies(), 1);
+  assert.equal((await removeSheet('sheet2')).status, 204);
+  assert.equal(copies(), 0);
 });

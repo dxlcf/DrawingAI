@@ -101,7 +101,7 @@ export class SearchStore {
     const needCad =
       record.sourceFormat === 'dwg' &&
       !stored &&
-      (!!record.dwgBase64 || !!db.prepare('SELECT 1 FROM sources WHERE drawing=? AND position=0').get(drawing));
+      (!!record.dwgBase64 || !!db.prepare('SELECT 1 FROM drawing_sources WHERE drawing=? AND position=0').get(drawing));
     db.prepare('INSERT INTO search_pages VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(
       id,
       project,

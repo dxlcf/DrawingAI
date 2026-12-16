@@ -93,8 +93,16 @@ export class TaskQueue {
     try {
       for (const item of items) {
         const { drawingId, fileName, page } = item.input;
-        if (owner === SHARED && !this.db.prepare('SELECT 1 FROM drawings WHERE id=? AND record IS NOT NULL').get(drawingId))
-          throw new QueueError('请先将图纸保存到共享图纸库。');
+        if (item.input.storedSheet && owner !== SHARED) throw new QueueError('分图必须来自共享图纸库。');
+        if (owner === SHARED) {
+          const row = this.db.prepare("SELECT json_extract(record,'$.dwgSheet.key') AS frame FROM drawings WHERE id=? AND record IS NOT NULL").get(drawingId);
+          if (!row) throw new QueueError('请先将图纸保存到共享图纸库。');
+          if (row.frame != null && (item.input.format !== 'dwg' || item.input.paired))
+            throw new QueueError('分图任务必须使用原始 DWG。');
+          if (item.input.storedSheet && row.frame == null) throw new QueueError('分图记录不存在。');
+          if (row.frame != null) item.readSheet = () => this.library.sourceBytes(drawingId);
+          item.input.frameKey = row.frame == null ? undefined : String(row.frame);
+        }
         const old = existing.get(owner, drawingId);
         if (old?.status === 'running' || old?.status === 'queued' || old?.unsynced) {
           throw new QueueError('图纸正在处理或等待同步，请刷新任务列表后重试。');

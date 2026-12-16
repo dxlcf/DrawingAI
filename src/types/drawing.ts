@@ -132,6 +132,7 @@ export interface DrawingRecord {
   id: string;
   fileName: string;
   sourceFormat: SourceFileFormat;
+  dwgSheet?: { parentId: string; key: string; index: number };
   createdAt: string;
   updatedAt: string;
   thumbnailDataUrl: string;

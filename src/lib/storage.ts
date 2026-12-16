@@ -75,8 +75,9 @@ async function legacyDrawings(): Promise<DrawingRecord[]> {
 }
 
 type Entry = { id: string; version: number; deleted: number };
-type StoredFile = { name: string; modified: number; mime: string; data: string };
+type StoredFile = { original?: string; name: string; modified: number; mime: string; data: string };
 const versions = new Map<string, number>();
+const originalIds = new Map<string, string>();
 
 async function request<T>(path = '', options: RequestInit = {}): Promise<T> {
   const res = await fetch('/api/drawings' + path, {
@@ -92,22 +93,42 @@ async function request<T>(path = '', options: RequestInit = {}): Promise<T> {
 }
 
 async function upload(drawing: DrawingRecord, legacy = false) {
-  const { sourceFiles = [], ...record } = drawing;
+  const { sourceFiles, ...record } = drawing;
+  const files = drawing.dwgSheet ? [] : sourceFiles ?? [];
   const body = new FormData();
   body.append('record', JSON.stringify(record));
   body.append(
     'info',
-    JSON.stringify(sourceFiles.map((f) => ({ name: f.name, modified: f.lastModified }))),
+    JSON.stringify(files.map((f) => ({ name: f.name, modified: f.lastModified }))),
   );
-  for (const file of sourceFiles) body.append('files', file, file.name);
+  for (const file of files) body.append('files', file, file.name);
   return request<{ version: number }>(legacy ? '?legacy=1' : '', { method: 'POST', body });
+}
+
+// Originals are immutable. Share one File across sibling sheets and refreshes.
+const originals = new Map<string, Promise<File>>();
+function sharedFile(id: string, file: StoredFile) {
+  const key = file.original!;
+  let pending = originals.get(key);
+  if (!pending) {
+    pending = fetch('/api/drawings/' + encodeURIComponent(id) + '/source', {
+      headers: { 'X-Drawing-Library': 'shared' }, cache: 'no-store',
+    }).then(async res => {
+      if (!res.ok) throw new Error('无法读取 DWG 原件。');
+      return new File([await res.blob()], file.name, { type: file.mime, lastModified: file.modified });
+    }).catch(err => { originals.delete(key); throw err; });
+    originals.set(key, pending);
+  }
+  return pending;
 }
 
 async function loadRecord(id: string) {
   const { record, files } = await request<{ record: DrawingRecord; files: StoredFile[] }>(
-    '/' + encodeURIComponent(id),
+    '/' + encodeURIComponent(id) + '?source=reference',
   );
-  if (files.length)
+  if (files.length === 1 && files[0].original)
+    record.sourceFiles = [await sharedFile(id, files[0])];
+  else if (files.length)
     record.sourceFiles = files.map(
       (f) =>
         new File([base64ToUint8Array(f.data).slice()], f.name, {
@@ -115,6 +136,7 @@ async function loadRecord(id: string) {
           lastModified: f.modified,
         }),
     );
+  if (files[0]?.original) originalIds.set(id, files[0].original);
   return normalizeStoredRecord(record);
 }
 
@@ -149,7 +171,12 @@ export async function libraryChanges(initial = false) {
     records,
     removed,
     commit() {
-      for (const id of removed) versions.delete(id);
+      for (const id of removed) {
+        versions.delete(id);
+        originalIds.delete(id);
+      }
+      const retained = new Set(originalIds.values());
+      for (const key of originals.keys()) if (!retained.has(key)) originals.delete(key);
       for (const record of records) versions.set(record.id, record.version!);
     },
   };
@@ -172,6 +199,11 @@ export async function saveDrawing(record: DrawingRecord) {
         body: JSON.stringify({ version: record.version, extraction: record.extraction }),
       })
     : await upload(record);
+  if (record.sourceFormat === 'dwg' && record.sourceFiles?.length === 1) {
+    const key = record.dwgSheet?.parentId ?? record.id;
+    originalIds.set(record.id, key);
+    if (!originals.has(key)) originals.set(key, Promise.resolve(record.sourceFiles[0]));
+  }
   versions.set(record.id, saved.version);
   return { ...record, ...saved };
 }
@@ -182,6 +214,9 @@ export async function deleteDrawing(record: DrawingRecord) {
     headers: { 'If-Match': String(record.version) },
   });
   versions.delete(record.id);
+  originalIds.delete(record.id);
+  const key = record.dwgSheet?.parentId ?? record.id;
+  if (![...originalIds.values()].includes(key)) originals.delete(key);
 }
 
 export const DEFAULT_LLM_CONFIG = {

@@ -27,6 +27,7 @@ function parseSubmission(raw: string, files: Express.Multer.File[]): { items: Wo
         (input.dxfTextContext !== undefined && typeof input.dxfTextContext !== 'string')) {
       throw new QueueError('图纸任务参数无效。');
     }
+    if (input.storedSheet === true) return { input, settings, files: [] };
     const list = files.slice(index, index + (input.paired ? 2 : 1));
     index += input.paired ? 2 : 1;
     if (list.some((file) => !file.size)) throw new QueueError('无法解析空文件。');
