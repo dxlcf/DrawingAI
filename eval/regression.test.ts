@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createEmptyExtraction, type LayoutRegion } from '../src/types/drawing.ts';
 import { clauses, assemble } from '../server/agent.ts';
@@ -7,6 +8,59 @@ import { alignMergedCells, borderFrame, cadText, looseParts, portSchedule, type 
 import { resolveOpenAiConfig } from '../server/model.ts';
 import { compare, iou, layout, measure, norm, type Label } from './metrics.ts';
 import { root, samples, verified } from './dataset.ts';
+import { sheetPdfOptions } from '../src/lib/drawingSheet.ts';
+import { fitChineseLabel, fitMTextHeight } from '../src/lib/cadTextFit.ts';
+
+test('MLightCAD 主图使用原图幅，并补偿 PDF 导出器的固定留白', () => {
+  const { paper, fitBox } = sheetPdfOptions({ sheet: 'A2', origin: { x: 300, y: -50 }, w: 14850, h: 10500 });
+  assert.deepEqual(paper, { widthMm: 594, heightMm: 420 });
+  assert.deepEqual(fitBox, { min: { x: 597, y: 160 }, max: { x: 14853, y: 10240 } });
+});
+
+test('DWG 表头按文字旋转后的原始对齐跨度缩窄，不拉伸短标签', () => {
+  const label = { text: '公称尺寸', textHeight: 60, xScale: 1, halign: 1, rotation: Math.PI / 2,
+    startPoint: { x: 100, y: 20 }, endPoint: { x: 70, y: 110 } };
+  fitChineseLabel(label, () => 1.25);
+  assert.equal(label.xScale, 0.6);
+  label.text = '尺寸';
+  fitChineseLabel(label, () => 1.25);
+  assert.equal(label.xScale, 0.6);
+});
+
+test('DWG 多行文字按替代字体实际换行高度收缩，保留能放下的原字号', async () => {
+  const measure = async (h: number) => h * (h > 55 ? 23 : 18);
+  const fitted = await fitMTextHeight(70, 922, measure);
+  assert.ok(fitted > 45 && await measure(fitted) <= 922);
+  assert.equal(await fitMTextHeight(50, 922, measure), 50);
+});
+
+const cadPython = process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python';
+test('DWG 多行文字按嵌套字高、首行缩进和实测范围排版，不压到下方表格', {
+  skip: !existsSync(cadPython) && '需先运行 bun run cad:setup',
+}, () => {
+  execFileSync(cadPython, ['-c', String.raw`
+import ezdxf
+from server.cad_pdf import Drawing, load_font, FONT, pdfmetrics
+load_font()
+doc = ezdxf.new()
+entity = doc.modelspace().add_mtext(
+    r"\pi15;{\H0.7x;标题\P\pi0;\H0.71427x;技术要求及说明测试换行\P末行}",
+    dxfattribs={"char_height": 10, "width": 50, "insert": (0, 100)}
+)
+class Capture:
+    frame = {"extents": {entity.dxf.handle: (40, 30)}}
+    labels = []
+    def label(self, text, point, angle, height, factor, align, dy):
+        assert point.x + pdfmetrics.stringWidth(text, FONT, height * 1.12) * factor <= 40.001
+        assert point.y + dy >= 69.999
+        self.labels.append((text, point.x, height))
+view = Capture()
+Drawing.draw_mtext_entity(view, entity, None)
+assert ''.join(t[0] for t in view.labels) == entity.plain_text().replace('\n', '')
+assert len(view.labels) >= 4 and view.labels[0][1] == 15
+assert 0.71 < view.labels[1][2] / view.labels[0][2] < 0.72
+`], { env: { ...process.env, PYTHONUTF8: '1' } });
+});
 
 test('归一化保留工程数值、正负号、单位和小数', () => {
   assert.equal(norm('Ø 50 × 2.5'), norm('φ50*2.5'));

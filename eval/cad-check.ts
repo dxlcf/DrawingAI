@@ -9,7 +9,7 @@ if (!/^\d{1,5}$/.test(port)) throw new Error('请提供服务端口');
 const base = 'http://127.0.0.1:' + port + '/api/convert/';
 const health = await (await fetch(base + 'health')).json();
 if (!health.ok) throw new Error('应用内置 CAD 引擎未就绪');
-for (const action of ['dwg-to-json', 'dwg-to-pdf']) {
+for (const action of ['dwg-to-json', 'dwg-to-pdf', 'dwg-view']) {
   const body = new FormData();
   body.append('file', new Blob(['invalid']), 'invalid.dwg');
   const res = await fetch(base + action, { method: 'POST', body, redirect: 'error' });
@@ -37,6 +37,9 @@ async function run() {
       const file = new Blob([new Uint8Array(bytes)]);
       const cad: CadPage = await (await post('dwg-to-json', file)).json();
       if (!cad.texts.length) throw new Error('未提取到 DWG 文字');
+      const { svg } = await (await post('dwg-view', file)).json();
+      if (!svg?.includes('<svg') || !/<(path|line|circle) /.test(svg) || !svg.includes('<text ') || svg.includes('>DwgLabel'))
+        throw new Error('原始 DWG 视图缺少几何或文字');
       const pdf = new Uint8Array(await (await post('dwg-to-pdf', file)).arrayBuffer());
       if (save === '--save') writeFileSync(dir + c.id + '.pdf', pdf);
       const task = getDocument({ data: pdf, verbosity: 0 });

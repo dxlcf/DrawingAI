@@ -11,8 +11,9 @@ import {
   type DwgTextEntity,
   type DwgDimensionEntityCommon,
   type DwgLWPolylineEntity,
-  type DwgPolyline2dEntity,
 } from '@mlightcad/libredwg-web';
+import { drawingSheet } from '../src/lib/drawingSheet.ts';
+export { borderFrame } from '../src/lib/drawingSheet.ts';
 import type { Box2D } from '../src/types/drawing.ts';
 import { pad, union, validBox } from '../src/lib/pageGeometry.ts';
 
@@ -51,12 +52,79 @@ export async function readDwg(data: Uint8Array) {
   return pageFromDatabase(await decodeDwg(data));
 }
 
+// Render model-space entities directly, independently of DXF export and the PDF renderer.
+export async function dwgView(data: Uint8Array) {
+  const db = await decodeDwg(data);
+  const { origin, w, h } = frame(db);
+  const escape = (s: string) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '');
+  // The SVG writer ignores TEXT rotation/width and MTEXT bounds. Use a
+  // placeholder so its block transforms and layer colours still apply.
+  const labels: string[] = [];
+  const hidden = new Set(db.tables.LAYER.entries.filter(l => l.off || l.frozen).map(l => l.name));
+  const visible = (e: DwgDatabase['entities'][number]) => e.isVisible !== false && !hidden.has(e.layer);
+  const model = db.tables.BLOCK_RECORD.entries.find(b => b.name.toUpperCase() === '*MODEL_SPACE');
+  if (model) {
+    // INSERT attributes have world coordinates and are absent from the block geometry.
+    const owners = new Set(model.entities.filter(e => e.type === 'INSERT' && visible(e)).map(e => e.handle));
+    for (const e of db.entities) {
+      if (e.type !== 'ATTRIB' || !owners.has(e.ownerBlockRecordSoftId)) continue;
+      const a = e as DwgAttribEntity;
+      if (!(a.flags & 1)) model.entities.push({ ...a, ...a.text, type: 'TEXT' } as DwgTextEntity);
+    }
+  }
+  for (const block of db.tables.BLOCK_RECORD.entries) {
+    block.entities = block.entities.filter(visible);
+    block.name = escape(block.name);
+    for (const entity of block.entities) {
+      if ('name' in entity && typeof entity.name === 'string') entity.name = escape(entity.name);
+      if (entity.type !== 'TEXT' && entity.type !== 'MTEXT') continue;
+      const t = entity as DwgTextEntity | DwgMTextEntity;
+      const lines = cadText(t.text).split('\n');
+      const multi = 'insertionPoint' in t;
+      const point = multi ? t.insertionPoint : (t.halign || t.valign) && t.endPoint ? t.endPoint : t.startPoint;
+      const col = multi ? (t.attachmentPoint - 1) % 3 : t.halign;
+      const anchor = col === 1 || col === 4 ? 'middle' : col === 2 ? 'end' : 'start';
+      const size = multi && t.extentsHeight > 0
+        ? Math.min(t.textHeight, t.extentsHeight / (1 + (lines.length - 1) * 1.5)) : t.textHeight;
+      const row = multi ? Math.floor((t.attachmentPoint - 1) / 3) : 0;
+      const dy = multi ? 1 - row * (1 + (lines.length - 1) * 1.5) / 2 : (t.valign === 3 ? 1 : t.valign === 2 || col === 4 ? 0.5 : 0);
+      const rotation = multi && t.direction ? Math.atan2(t.direction.y, t.direction.x) : t.rotation || 0;
+      const transform = `translate(${point.x} ${point.y}) rotate(${rotation * 180 / Math.PI}) scale(1 -1)`;
+      const text = lines.map((line, i) => {
+        const units = (line.length + line.replace(/[\x20-\x7e]/g, '').length) / 2;
+        const span = units * size * (multi ? 1 : t.xScale || 1);
+        const width = multi && t.extentsWidth > 0 ? Math.min(span, t.extentsWidth) : span;
+        return `<text y="${(dy + i * 1.5) * size}" textLength="${width}" lengthAdjust="spacingAndGlyphs">${escape(line)}</text>`;
+      }).join('');
+      t.text = 'DwgLabel' + labels.length;
+      labels.push(`<g transform="${transform}" text-anchor="${anchor}" font-size="${size}" stroke="none">${text}</g>`);
+    }
+  }
+  const lib = await loadLibreDwg();
+  const svg = lib.dwg_to_svg(db);
+  if (!svg || svg.length > 32 * 1024 * 1024) throw new Error('DWG 视图不可用');
+  return svg.replace(/viewBox="[^"]+"/, `viewBox="${origin.x} ${-origin.y - h} ${w} ${h}"`)
+    .replace('width="100%" height="100%"', `width="2400" height="${2400 * h / w}" style="background:#101827"`)
+    .replace('<defs>', '<style>path,line,polyline,circle,ellipse,polygon{vector-effect:non-scaling-stroke;stroke-width:0.8px}</style><defs>')
+    .replace(/<text [^>]+>DwgLabel(\d+)<\/text>/g, (_, index) => labels[Number(index)]);
+}
+
 export async function plotData(data: Uint8Array) {
-  const bounds = frame(await decodeDwg(data));
+  const db = await decodeDwg(data);
+  const bounds = frame(db);
+  // LibreDWG omits the measured MTEXT extents (DXF 42/43) on export.
+  const extents: Record<string, number[]> = {};
+  for (const entity of db.entities) {
+    if (entity.type !== 'MTEXT') continue;
+    const t = entity as DwgMTextEntity;
+    if (t.handle && t.extentsWidth > 0 && t.extentsHeight > 0)
+      extents[t.handle.toUpperCase()] = [t.extentsWidth, t.extentsHeight];
+  }
   const lib = await loadLibreDwg();
   const dxf = lib.dwg_write_dxf(Uint8Array.from(data).buffer);
   if (!dxf?.length || dxf.length > 128 * 1024 * 1024) throw new Error('无法生成有效的 DXF');
-  return { bounds, dxf };
+  return { bounds, dxf, extents };
 }
 
 export function cadText(raw: string) {
@@ -74,58 +142,9 @@ export function cadText(raw: string) {
     .trim();
 }
 
-const sizes: Record<string, number[]> = {
-  A0: [1189, 841],
-  A1: [841, 594],
-  A2: [594, 420],
-  A3: [420, 297],
-  A4: [210, 297],
-};
-
-// An exploded sheet can have an open outer polyline and an inset border.
-// Require both rectangles: the aspect ratio alone also matches arbitrary parts.
-export function borderFrame(polylines: Point[][]) {
-  const rectangles = polylines.flatMap((points) => {
-    if (points.length !== 4) return [];
-    const xs = new Set(points.map(p => p.x)), ys = new Set(points.map(p => p.y));
-    if (xs.size !== 2 || ys.size !== 2 || new Set(points.map(p => p.x + ',' + p.y)).size !== 4) return [];
-    const x = Math.min(...xs), y = Math.min(...ys);
-    return [{ x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y }];
-  });
-  rectangles.sort((a, b) => b.w * b.h - a.w * a.h);
-  for (const outer of rectangles.slice(0, 16)) {
-    for (const [sheet, [width, height]] of Object.entries(sizes)) {
-      const scale = outer.w / width;
-      const margin = width > 420 ? 10 : 5;
-      const near = (v: number, mm: number) => Math.abs(v / scale - mm) < 0.1;
-      if (!near(outer.h, height)) continue;
-      if (rectangles.some(r => near(r.x - outer.x, 25) && near(r.y - outer.y, margin)
-        && near(outer.w - r.w, 25 + margin) && near(outer.h - r.h, 2 * margin))) {
-        return { sheet, origin: { x: outer.x, y: outer.y }, w: outer.w, h: outer.h };
-      }
-    }
-  }
-}
-
 function frame(db: DwgDatabase) {
-  // Model space may contain construction geometry or several sheets. Prefer the largest sheet.
-  const hidden = new Set(db.tables.LAYER.entries.filter(l => l.off || l.frozen).map(l => l.name));
-  const sheets = db.entities.flatMap((e) => {
-    if (e.type !== 'INSERT' || e.isVisible === false || hidden.has(e.layer)) return [];
-    const i = e as DwgInsertEntity;
-    const sheet = i.name.toUpperCase().match(/(?:^|[-_ ])(A[0-4])$/)?.[1];
-    if (!sheet || i.rotation || i.xScale <= 0 || i.yScale <= 0) return [];
-    const [w, h] = sizes[sheet];
-    return [{ sheet, origin: i.insertionPoint, w: w * i.xScale, h: h * i.yScale }];
-  });
-  const best = sheets.sort((a, b) => b.w * b.h - a.w * a.h)[0];
-  if (best) return best;
-  const border = borderFrame(db.entities.flatMap(e => {
-    if (e.isVisible === false || hidden.has(e.layer)) return [];
-    if (e.type !== 'LWPOLYLINE' && e.type !== 'POLYLINE2D') return [];
-    return [(e as DwgLWPolylineEntity | DwgPolyline2dEntity).vertices];
-  }));
-  if (border) return border;
+  const sheet = drawingSheet(db);
+  if (sheet) return sheet;
   const origin = db.header.EXTMIN,
     end = db.header.EXTMAX;
   if (!origin || !end || end.x <= origin.x || end.y <= origin.y) throw new Error('DWG 图幅不可用');

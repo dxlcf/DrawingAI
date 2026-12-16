@@ -6,6 +6,9 @@
 
 | 用途 | 组件 | 上游许可 |
 | --- | --- | --- |
+| DWG 浏览器查看 | [MLightCAD](https://github.com/mlightcad/mlightcad) 的 cad-simple-viewer、data-model、three-renderer、mtext-parser、mtext-renderer，以及 Three.js、lodash-es | MIT |
+| DWG 浏览器导出 PDF | @mlightcad/cad-pdf-core、@mlightcad/pdf-renderer | MIT |
+| DWG 浏览器解码 | @mlightcad/libredwg-converter | GPL-3.0 |
 | DWG 读取 | [@mlightcad/libredwg-web 0.9.11](https://github.com/mlightcad/libredwg-web)（含 LibreDWG WebAssembly） | 包元数据标记为 `GPL-3.0` |
 | DXF 与 PDF 生成 | ezdxf、ReportLab | 分别为 MIT、BSD（见 ReportLab 的 license.txt） |
 | PDF 阅读与导出 | pdfjs-dist、jspdf | 分别为 Apache-2.0、MIT |

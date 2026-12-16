@@ -7,10 +7,11 @@ import { type AnalysisInput } from './server/prepare.ts';
 import { analyzeBaseline } from './server/extraction.ts';
 import { analyzeDwg } from './server/agent.ts';
 import { auditDrawing } from './server/drawingAudit.ts';
-import { CadError, checkCad, convertDwg, parseDwg } from './server/cad.ts';
+import { CadError, checkCad, convertDwg, parseDwg, viewDwg } from './server/cad.ts';
 import { Progress } from './server/progress.ts';
 import { discoverModels, testVision } from './server/discovery.ts';
 import { resolveOpenAiConfig, ModelError, type CustomLlmConfig } from './server/model.ts';
+import { existsSync } from 'node:fs';
 import express from 'express';
 import type { Request, Response } from 'express';
 import multer from 'multer';
@@ -119,6 +120,34 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '35mb' }));
 
+  // The parser resolves its WASM next to the worker script. Expose only these assets.
+  for (const [pkg, asset] of [
+    ['libredwg-converter', 'libredwg-parser-worker.js'],
+    ['libredwg-converter', 'libredwg-web.wasm'],
+    ['cad-simple-viewer', 'mtext-renderer-worker.js'],
+  ]) {
+    const file = fileURLToPath(new URL('../dist/' + asset, import.meta.resolve('@mlightcad/' + pkg)));
+    app.get('/cad/' + asset, (_req, res) => res.sendFile(file));
+  }
+  const font = [
+    process.env.DWG_VIEWER_FONT_PATH,
+    path.join(process.env.WINDIR || 'C:/Windows', 'Fonts/Noto Sans SC (TrueType).otf'),
+    path.join(process.env.WINDIR || 'C:/Windows', 'Fonts/NotoSansSC-VF.ttf'),
+    '/usr/share/fonts/truetype/noto/NotoSansSC-Regular.ttf',
+    '/usr/local/share/fonts/NotoSansSC-Regular.ttf',
+  ].find(f => f && /\.(ttf|otf)$/i.test(f) && existsSync(f));
+  const fontName = 'NotoSansSC' + (font ? path.extname(font).toLowerCase() : '.ttf');
+  app.get('/cad/fonts/fonts.json', (_req, res) => {
+    res.json(font ? [{
+      name: ['simsun', 'hztxt', '宋体', 'Noto Sans SC'],
+      file: fontName, type: 'mesh',
+    }] : []);
+  });
+  app.get('/cad/fonts/' + fontName, (_req, res) => {
+    if (font) res.sendFile(path.resolve(font));
+    else res.sendStatus(404);
+  });
+
   app.get('/api/ai/defaults', (_req, res) => {
     res.json({ provider: 'openai_compatible' });
   });
@@ -175,7 +204,7 @@ async function startServer() {
     }
   });
 
-  // Both routes work without an LLM, credentials or an external CAD service.
+  // These routes work without an LLM, credentials or an external CAD service.
   app.get('/api/convert/health', async (_req, res) => {
     const info = {
       endpoint: '/api/convert/dwg-to-pdf',
@@ -188,6 +217,18 @@ async function startServer() {
     } catch (err) {
       const { status, message } = formatApiError(err);
       res.status(status).json({ ...info, ok: false, error: message });
+    }
+  });
+
+  // Never serve drawing-supplied markup as an active SVG document.
+  app.post('/api/convert/dwg-view', receiveDwg, async (req, res) => {
+    const controller = new AbortController();
+    res.once('close', () => controller.abort());
+    try {
+      res.json({ svg: await viewDwg(req.file!.buffer, controller.signal) });
+    } catch (err) {
+      const { status, message } = formatApiError(err);
+      res.status(status).json({ error: message });
     }
   });
 

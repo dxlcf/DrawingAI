@@ -23,9 +23,10 @@ CAD 就绪时返回 `ok: true`。新库的项目列表含 `id` 为 `default` 的
 | --- | --- |
 | `GET /api/convert/health` | 本地解析引擎、PDF 依赖与字体的就绪状态 |
 | `POST /api/convert/dwg-to-json` | 图幅、图签、明细行、管口明细、文字、尺寸标注 |
-| `POST /api/convert/dwg-to-pdf` | 单页矢量 PDF，嵌入可搜索的中文文字 |
+| `POST /api/convert/dwg-view` | 返回 JSON 的 `svg` 字段，MLightCAD 无法加载时使用的简化二维视图，直接从原始 DWG 实体生成，不依赖 PDF。仅作为图片加载，不将图纸内容插入页面 DOM |
+| `POST /api/convert/dwg-to-pdf` | 服务端单页矢量 PDF，嵌入可搜索的中文文字。浏览器默认的 MLightCAD 轮廓 PDF 在本地生成，不走此接口 |
 
-两个 POST 接口均接收 `multipart/form-data` 的 `file` 字段，单个文件上限 50 MB，无需模型密钥。以下 PowerShell 7 示例使用本地评测样本。仓库不含原图，请替换为自己的 DWG 路径。
+三个 POST 接口均接收 `multipart/form-data` 的 `file` 字段，单个文件上限 50 MB，无需模型密钥。以下 PowerShell 7 示例使用本地评测样本。仓库不含原图，请替换为自己的 DWG 路径。
 
 ```powershell
 $base = 'http://localhost:3001/api/convert'

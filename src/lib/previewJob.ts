@@ -106,7 +106,7 @@ export class PreviewJob {
   }
 
   // Read-only local preview. Submitted tasks are prepared independently on the server.
-  async prepare(record: DrawingRecord) {
+  async prepare(record: DrawingRecord, viewerPdf?: Blob) {
     this.step('input', 'running', '读取已入库的原文件');
     const files = record.sourceFiles;
     if (!files?.length) throw new Error('找不到图纸原文件。');
@@ -136,7 +136,13 @@ export class PreviewJob {
     } else {
       let blob: Blob = file;
       if (kind === 'dwg') {
-        blob = await this.convertDwg(file);
+        if (viewerPdf) {
+          this.step('decode', 'done', 'MLightCAD 已加载原始 DWG');
+          this.step('pdf', 'done', '矢量 PDF · ' + formatBytes(viewerPdf.size));
+          blob = viewerPdf;
+        } else {
+          blob = await this.convertDwg(file);
+        }
       } else if (kind === 'dxf') {
         this.step('dxf', 'running', '读取文字实体并生成 PDF');
         const result = await convertDxfToPdf(file);

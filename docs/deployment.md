@@ -16,6 +16,7 @@
 | --- | --- | --- |
 | `DRAWINGAI_HOST`、`PORT` | `127.0.0.1:3000` | 反向代理或端口冲突 |
 | `DRAWINGAI_DATA_DIR` | 用户主目录下按安装路径区分 | 固定数据位置、迁移或隔离测试 |
+| `DWG_VIEWER_FONT_PATH` | 查找系统 Noto Sans SC | 指定可分发的 DWG 浏览器预览字体（TTF 或 OTF） |
 | `DWG_FONT_PATH` | 查找系统字体 | 中文缺字或 CAD 自检失败 |
 | `NODE_ENV` | 使用 Vite 开发中间件 | 生产部署设为 `production` |
 
@@ -45,6 +46,8 @@ bun run start
 ## 模型配置
 
 参照[环境变量示例](../.env.example) 创建或补充根目录的 `.env`，修改后重启服务。请勿提交密钥。
+
+“原始 DWG”使用浏览器 WebGL 2 和 WebAssembly。首次打开时从同一服务加载 `/cad.html`、`/cad/` 下的 Worker、WASM 和中文字体。反向代理需转发这些路径，保留运行时的 MLightCAD 包。Windows 优先使用 Noto Sans SC 常规 OTF，再查找可变 TTF。Linux 使用上文的 Noto Sans SC 字体路径。没有合适的系统字体时，设置 `DWG_VIEWER_FONT_PATH` 后重启服务。该文件会完整提供给能访问服务的浏览器，请使用允许分发的字体。`DWG_FONT_PATH` 仅用于服务端 PDF 生成。
 
 预览不调用模型。首次使用且服务端已设置 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 和 `OPENAI_MODEL_NAME` 或 `OPENAI_MODEL` 时，会自动使用服务端的 OpenAI 兼容模型。已有浏览器设置优先，可在系统设置选择“使用服务端默认配置”并保存。解析时模型接收图像和提取的文字，原始 DWG 由本地解析进程读取。配对解析需要 OpenAI 兼容接口，两个文件合计不超过 24 MB。
 

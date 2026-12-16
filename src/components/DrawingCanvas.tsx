@@ -178,13 +178,13 @@ export const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
     setScale((prev) => Math.max(0.35, Math.min(6, Number((prev * factor).toFixed(3)))));
   };
 
-  const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+  const handleMouseDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     setIsDragging(true);
     setDragOrigin({ x: e.clientX - offset.x, y: e.clientY - offset.y });
   };
 
-  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+  const handleMouseMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isDragging) return;
     setOffset({
       x: e.clientX - dragOrigin.x,
@@ -464,11 +464,12 @@ export const DrawingCanvas: React.FC<DrawingCanvasProps> = ({
       <div
         ref={containerRef}
         onWheel={handleWheel}
-        onMouseDown={handleMouseDown}
-        onMouseMove={handleMouseMove}
-        onMouseUp={handleMouseUp}
-        onMouseLeave={handleMouseUp}
-        className={`relative flex-1 overflow-hidden rounded-b-lg cad-viewport-grid select-none ${
+        onPointerDown={handleMouseDown}
+        onPointerMove={handleMouseMove}
+        onPointerUp={handleMouseUp}
+        onPointerCancel={handleMouseUp}
+        onPointerLeave={handleMouseUp}
+        className={`relative flex-1 overflow-hidden rounded-b-lg cad-viewport-grid touch-none select-none ${
           isDragging ? 'cursor-grabbing' : 'cursor-grab'
         }`}
       >

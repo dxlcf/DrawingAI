@@ -69,7 +69,7 @@ async function limited<T>(job: () => Promise<T>, waitSignal?: AbortSignal) {
   }
 }
 
-type Replies = { check: true; parse: CadPage; plot: PlotData };
+type Replies = { view: string; check: true; parse: CadPage; plot: PlotData };
 function decode<K extends keyof Replies>(
   mode: K,
   input: Uint8Array,
@@ -130,10 +130,13 @@ function render(plot?: PlotData, signal?: AbortSignal): Promise<Buffer> {
     child.stdin?.on('error', () => {
       /* execFile reports renderer failures above. */
     });
+    if (plot) child.stdin?.write(JSON.stringify(plot.extents) + '\n');
     child.stdin?.end(plot?.dxf);
   });
 }
 
+export const viewDwg = (data: Uint8Array, signal?: AbortSignal) =>
+  limited(() => decode('view', data, signal), signal);
 export const parseDwg = (data: Uint8Array, signal?: AbortSignal) =>
   limited(() => decode('parse', data, signal), signal);
 export const convertDwg = (data: Uint8Array, progress = new Progress()) =>

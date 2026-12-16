@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import ezdxf
+from ezdxf.tools.text import MTextContext, MTextParser, TokenType
 from ezdxf.addons import acadctb
 from ezdxf.addons.drawing import Frontend, RenderContext, config
 from ezdxf.addons.drawing.backend import Backend
@@ -176,15 +177,73 @@ class Drawing(Frontend):
 
     def draw_mtext_entity(self, entity, properties):
         d = entity.dxf
-        lines = entity.plain_text().splitlines()
-        h = d.char_height
-        spacing = 1.667 * h * d.line_spacing_factor
+        measured = self.frame.get("extents", {}).get(d.handle)
+        width, height = measured or (d.width, 0)
+        if d.width > 0:
+            width = min(width, d.width)
+        lines = mtext_lines(entity.text, d.char_height, width)
+        if not lines:
+            return
         row, col = divmod(d.attachment_point - 1, 3)
-        dy = (h + (len(lines) - 1) * spacing) * row / 2 - h
-        width = re.search(r"\\W([\d.]+);", entity.text)
-        factor = float(width.group(1)) * 0.74 if width else 0.86
-        for i, content in enumerate(lines):
-            self.label(content, d.insert, entity.get_rotation(), h, factor, col / 2, dy - i * spacing)
+        spacing = 5 / 3 * d.line_spacing_factor
+        total = lines[0][1] + sum(line[1] * spacing for line in lines[1:])
+        scale = min(1, height / total) if height > 0 and total > 0 else 1
+        baseline = total * row / 2
+        for i, (runs, h, length, indent) in enumerate(lines):
+            baseline -= h * (spacing if i else 1)
+            x = indent - (length + indent) * col / 2
+            for text, size, factor, advance in runs:
+                point = d.insert + ezdxf.math.Vec3.from_deg_angle(entity.get_rotation(), x)
+                self.label(text, point, entity.get_rotation(), size * scale, factor / scale, 0, baseline * scale)
+                x += advance
+
+
+def mtext_lines(text, height, width):
+    """Wrap at CJK characters and word boundaries, preserving nested CAD formatting."""
+    ctx = MTextContext()
+    ctx.cap_height = height
+    lines, runs = [], []
+    length = indent = tallest = 0
+    first = True
+    for token in MTextParser(text, ctx):
+        style = token.ctx
+        h = style.cap_height if style.cap_height > 0 else height
+        if token.type in (TokenType.NEW_PARAGRAPH, TokenType.NEW_COLUMN, TokenType.WRAP_AT_DIMLINE):
+            lines.append((runs, tallest or h, length, indent))
+            runs, length, tallest, first = [], 0, 0, True
+            continue
+        if token.type == TokenType.STACK:
+            top, bottom, sep = token.data
+            value = top + sep + bottom
+        elif token.type == TokenType.WORD:
+            value = token.data
+        else:
+            value = " "
+        factor = style.width_factor * 0.86
+        if first:
+            indent = style.paragraph.indent
+            if width > 0 and indent >= width:
+                indent = 0
+            first = False
+        for word in re.findall(r"[!-~]+|.", value):
+            advance = pdfmetrics.stringWidth(word, FONT, h * 1.12) * factor
+            if width > 0 and runs and length + advance + indent > width:
+                lines.append((runs, tallest, length, indent))
+                runs, length, tallest, indent = [], 0, 0, 0
+            run_factor = factor
+            if width > 0 and advance > width - indent:
+                run_factor *= (width - indent) / advance
+                advance = width - indent
+            if runs and len(runs[-1][0]) < 1024 and runs[-1][1:3] == (h, run_factor):
+                prev, _, _, span = runs.pop()
+                runs.append((prev + word, h, run_factor, span + advance))
+            else:
+                runs.append((word, h, run_factor, advance))
+            length += advance
+            tallest = max(tallest, h)
+    if runs:
+        lines.append((runs, tallest, length, indent))
+    return lines
 
 
 def render(data, frame):
@@ -225,4 +284,5 @@ if __name__ == "__main__":
         print("ready")
     else:
         frame = json.loads(sys.argv[1])
+        frame["extents"] = json.loads(sys.stdin.buffer.readline())
         sys.stdout.buffer.write(render(sys.stdin.buffer.read(), frame))

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' blob: data:" />
+    <title>原始 DWG · MLightCAD</title>
+    <style>
+      html, body, #cad { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+      body { background: #111827; }
+      #cad { position: relative; }
+    </style>
+  </head>
+  <body>
+    <div id="cad"></div>
+    <script type="module" src="/src/cadViewer.ts"></script>
+  </body>
+</html>
