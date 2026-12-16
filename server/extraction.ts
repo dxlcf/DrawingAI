@@ -3,6 +3,7 @@ import { createEmptyExtraction, type DrawingExtractionResult, type LayoutRegionT
 import { isLogoLabel, isLogoRegion, titleKeys } from '../src/lib/titleFields.ts';
 import { normalizeBox2d, type RenderCrops } from './regionCrop.ts';
 import { recognizeTables, type TableRead } from './tableRecognition.ts';
+import { pdfBomEvidence } from './pdfBom.ts';
 import { drawingNumber } from './cadEvidence.ts';
 import type { CadPage } from './dwg.ts';
 import { resultSummary } from '../src/lib/progress.ts';
@@ -316,9 +317,11 @@ export async function finishExtraction(
     if (region.region_type === '工程附表' && /^(明细栏|零件明细表|零件清单|BOM)$/i.test(region.label.trim()))
       region.region_type = '明细栏';
   }
+  const evidence = !cad && input.geometry ? pdfBomEvidence(data.layout_regions, input.geometry) : undefined;
+  if (evidence) evidence.list.box_2d = evidence.box;
   if (!cad && progress.streaming) progress.emit({ type: 'layout', regions: data.layout_regions });
   const read = await recognizeTables(data.layout_regions, input.imageDataUrl, model, progress, onUsage,
-    input.geometry, cad, input.renderCrops);
+    input.geometry, cad, input.renderCrops, evidence?.rows);
   return progress.run('merge', '合并裁图字段、核对原文与图面位置',
     () => finalizeDrawing(data, input.geometry, cad, read), resultSummary);
 }

@@ -6,12 +6,13 @@ import { join } from 'node:path';
 import { jsPDF } from 'jspdf';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { analyzeDwg } from '../server/agent.ts';
-import { analyzeBaseline } from '../server/extraction.ts';
+import { analyzeBaseline, normalizeExtraction } from '../server/extraction.ts';
 import { auditDrawing, evaluateAudit } from '../server/drawingAudit.ts';
 import { Progress } from '../server/progress.ts';
 import { prepareDrawing } from '../server/prepare.ts';
 import { projectContent } from '../server/search/projection.ts';
-import type { DrawingRecord } from '../src/types/drawing.ts';
+import type { Box2D, DrawingRecord } from '../src/types/drawing.ts';
+import { applyPdfBom, pdfBomEvidence } from '../server/pdfBom.ts';
 import type { StepEvent } from '../src/lib/progress.ts';
 
 const model = { modelName: 'test', baseUrl: 'https://192.0.2.1/v1', apiKey: 'test-only' };
@@ -59,6 +60,51 @@ function provider(t: TestContext, ...outputs: unknown[]) {
   });
   return requests;
 }
+
+function sharedGrid() {
+  const line = (top: number, values: string[]) => values.flatMap((text, i) => {
+    const x = [650, 730, 790, 865, 950][i];
+    return text ? [{ text, box: [top, x - 8, top + 16, x + 8] as Box2D }] : [];
+  });
+  return { blocks: [[670, 450, 970, 975] as Box2D], texts: [
+    ...line(755, ['1', 'P-1', 'A', '垫片（1）', '25']),
+    ...line(785, ['序号', '图号或标准号', '版次', '名称及规格', '数量']),
+    ...line(680, ['2', 'DIN 1', '', '圆销', '2']),
+    ...line(825, ['', '图名', '', '总装图']),
+  ] };
+}
+
+const sharedTitle = { ...grid, box_2d: [810, 560, 970, 975] };
+const partialList = { ...bom, box_2d: [670, 440, 970, 810] };
+const partialRows = [
+  { seq: '2', part_number: 'DIN 1', name: '', quantity: 1 },
+  { seq: '1', part_number: 'P-1', name: '', quantity: 1 },
+];
+
+test('共框 PDF 明细裁图覆盖最右列、排除图签，按序号与代号恢复名称和数量', async t => {
+  const requests = provider(t, { layout_regions: [partialList, sharedTitle] }, title, { bom_items: partialRows });
+  const data = await analyzeBaseline({ imageDataUrl: image, geometry: sharedGrid() }, model);
+  assert.deepEqual(data.layout_regions[0].box_2d, [670, 610, 807, 975]);
+  assert.match(requests[2].text, /垫片（1）/);
+  assert.match(requests[2].text, /25/);
+  assert.doesNotMatch(requests[2].text, /总装图/);
+  assert.deepEqual(data.bom_items.map(i => [i.seq, i.name, i.quantity]), [['2', '圆销', 2], ['1', '垫片（1）', 25]]);
+});
+
+test('表头明确时仍可扩框，重复序号、代号冲突、拆分单元格及多表不自动回填', () => {
+  const regions = normalizeExtraction({ layout_regions: [partialList, sharedTitle] }).layout_regions;
+  const g = sharedGrid();
+  const evidence = pdfBomEvidence(regions, g)!;
+  for (const change of [{ seq: '1' }, { part_number: 'P-2' }]) {
+    const items = [{ ...partialRows[0], ...change }, { ...partialRows[1] }];
+    applyPdfBom(items, evidence.rows!);
+    assert.deepEqual(items.map(i => i.quantity), [1, 1]);
+  }
+  g.texts.push({ text: '附加', box: [755, 875, 771, 890] });
+  assert.deepEqual(pdfBomEvidence(regions, g)!.box, evidence.box);
+  assert.equal(pdfBomEvidence(regions, g)!.rows, undefined);
+  assert.equal(pdfBomEvidence([...regions, regions[0]], g), undefined);
+});
 
 async function centerPixel(url: string) {
   assert.notEqual(url, image);

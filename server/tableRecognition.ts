@@ -6,6 +6,7 @@ import type { CadPage } from './dwg.ts';
 import type { ModelConfig } from './extraction.ts';
 import { callOpenAiCompatibleChat, extractJsonObject, ModelError, type Usage } from './model.ts';
 import type { Progress } from './progress.ts';
+import { applyPdfBom, type PdfBomRows } from './pdfBom.ts';
 import { cropImage, cropTexts, decodePage, normalizeBox2d, pageBox, type RenderCrops } from './regionCrop.ts';
 
 const titlePrompt = `只读取工程图标题栏和企业徽标。返回 JSON {"title_block":{},"title_field_boxes":{}}。
@@ -15,7 +16,8 @@ title_block 中的字段和含义为 ${JSON.stringify(titleLabels)}。仅填写�
 title_field_boxes 按上述字段名返回每个已读值的局部框，紧贴值，不含栏名。相对于对应裁图左上角，[上,左,下,右] 各为 0–1000 的整数，无法定位时省略。若提供徽标特写，两个徽标字段的框均相对此特写，其余框相对标题栏裁图。同类有多张图时仅选主图签及其徽标，并在根对象用 title_index、logo_index 指明对应图片编号。不要混用不同图签。`;
 
 const bomPrompt = `只读取明细栏（零件清单/BOM）。按图片顺序合并续表，逐行读取所有非空数据行，保持原序号。排除标题栏、空行、表头、管口表、管口明细和其他附表。仅返回 JSON
-{"bom_items":[{"seq":"序号","part_number":"子件图号或标准代号","version":"明确指定的子图版本","name":"名称","material":"材料","quantity":1,"unit_weight":"单重及单位","notes":"规格、备注和明确印出的总重"}]}。
+{"bom_items":[{"seq":"序号","part_number":"子件图号或标准代号","version":"明确指定的子图版本","name":"名称","material":"材料","quantity":0,"unit_weight":"单重及单位","notes":"规格、备注和明确印出的总重"}]}。
+表头可能在底部。逐行核对最右列，“名称及规格”合列时整格保留在 name 中，版次不能当作名称。数量不可见时填 0，禁止默认填 1。
 不得推算总重或子件版本。空文本用空字符串，数量用数字，不清楚填 0。小数逗号转为小数点并保留精度，代号原样保留。没有明细时返回空数组。`;
 
 interface Crop {
@@ -76,6 +78,7 @@ async function render(boxes: Box2D[], image: string, signal: AbortSignal, render
 export async function recognizeTables(
   regions: LayoutRegion[], image: string, model: ModelConfig, progress: Progress, onUsage?: (u: Usage) => void,
   geometry?: PageGeometry, cad?: CadPage, renderCrops?: RenderCrops,
+  pdfRows?: PdfBomRows,
 ) {
   // A parts list can occupy most of the sheet. Only reject the page itself
   // and repeated copies of the same normalized layout box.
@@ -124,6 +127,7 @@ export async function recognizeTables(
       result.bom_items = bom_items.map(row => ({
         ...row, quantity: Number.isFinite(Number(numericField(String(row.quantity)))) ? row.quantity : 0,
       }));
+      if (pdfRows) applyPdfBom(result.bom_items, pdfRows);
     }
     return result;
   }, result => ({
