@@ -34,7 +34,17 @@ interface ExtractionEditorProps {
   selectedId: string | null;
   onSelectId: (id: string | null) => void;
   onHoverId: (id: string | null) => void;
-  scrollRequest?: { section: InspectorSectionId; nonce: number } | null;
+  scrollRequest?: { section: InspectorSectionId; nonce: number; table?: { id: string; row?: number } } | null;
+}
+
+function AutoTextArea({ className, ...props }: React.ComponentPropsWithoutRef<'textarea'>) {
+  return (
+    <textarea
+      rows={1}
+      className={`block field-sizing-content resize-y supports-[field-sizing:content]:resize-none wrap-anywhere ${className}`}
+      {...props}
+    />
+  );
 }
 
 const CATEGORIES: DimensionCategory[] = [
@@ -115,9 +125,16 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
   });
   const [addDimCategory, setAddDimCategory] = useState<DimensionCategory>('尺寸');
   const selectedDimension = useRef<HTMLDivElement>(null);
+  const reviewTable = useRef<HTMLDivElement>(null);
+  const reviewRow = useRef<HTMLTableRowElement>(null);
+  const target = scrollRequest?.table;
 
   useEffect(() => {
     if (!scrollRequest) return;
+    if (scrollRequest.table && reviewTable.current) {
+      (reviewRow.current ?? reviewTable.current).scrollIntoView({ behavior: 'smooth', block: reviewRow.current ? 'center' : 'start', inline: 'nearest' });
+      return;
+    }
     if (scrollRequest.section === 'dimensions' && selectedDimension.current) {
       selectedDimension.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       return;
@@ -704,7 +721,7 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
                               />
                             </td>
                             <td className="p-1">
-                              <input
+                              <AutoTextArea
                                 value={item.notes}
                                 onFocus={() => onSelectId(rowId)}
                                 onChange={(e) => updateBomRow(item.id, 'notes', e.target.value)}
@@ -762,6 +779,7 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
                   {extraction.other_tables.map((tbl) => (
                     <div
                       key={tbl.id}
+                      ref={target?.id === tbl.id ? reviewTable : undefined}
                       onClick={() => onSelectId(tbl.id)}
                       onMouseEnter={() => onHoverId(tbl.id)}
                       onMouseLeave={() => onHoverId(null)}
@@ -891,10 +909,13 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
                           </thead>
                           <tbody className="divide-y divide-slate-100">
                             {tbl.rows.map((row, rIdx) => (
-                              <tr key={rIdx} className="hover:bg-slate-50/60">
+                              <tr key={rIdx}
+                                ref={target?.id === tbl.id && target.row === rIdx + 1 ? reviewRow : undefined}
+                                className={selectedId === tbl.id && target?.id === tbl.id && target.row === rIdx + 1
+                                  ? 'bg-amber-200 ring-1 ring-inset ring-amber-500' : 'hover:bg-slate-50/60'}>
                                 {tbl.headers.map((_, cIdx) => (
                                   <td key={cIdx} className="p-1">
-                                    <input
+                                    <AutoTextArea
                                       value={row[cIdx] ?? ''}
                                       onFocus={() => onSelectId(tbl.id)}
                                       onChange={(e) =>
@@ -999,12 +1020,12 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
                         <span className="w-9 shrink-0 px-2 py-1.5 text-[11px] font-mono tabular-nums text-slate-400 bg-slate-50/70 border-r border-slate-100 text-center">
                           {idx + 1}
                         </span>
-                        <textarea
-                          rows={1}
+                        <AutoTextArea
+                          aria-label={`技术要求 ${idx + 1}`}
                           value={req}
                           onFocus={() => onSelectId(rowId)}
                           onChange={(e) => updateTechReq(idx, e.target.value)}
-                          className="flex-1 min-w-0 px-2.5 py-1.5 text-xs text-slate-800 bg-transparent focus:bg-white focus:outline-none resize-y leading-relaxed"
+                          className="flex-1 min-w-0 px-2.5 py-1.5 text-xs text-slate-800 bg-transparent focus:bg-white focus:outline-none leading-relaxed"
                         />
                         <div className="w-7 shrink-0 flex items-center justify-center py-1.5">
                           {isSelected && (
@@ -1074,7 +1095,8 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
                           className="w-24 shrink-0 px-2.5 py-1.5 text-slate-500 bg-slate-50/70 border-r border-slate-100 focus:bg-white focus:outline-none"
                           placeholder="类型"
                         />
-                        <input
+                        <AutoTextArea
+                          aria-label="独立说明内容"
                           value={txt.text}
                           onFocus={() => onSelectId(txt.id)}
                           onChange={(e) => updateStandaloneText(txt.id, 'text', e.target.value)}
@@ -1167,8 +1189,8 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
                   <span className="w-24 shrink-0 px-2.5 py-2 text-slate-500 bg-slate-50/70 border-r border-slate-100 select-none">
                     摘要
                   </span>
-                  <textarea
-                    rows={3}
+                  <AutoTextArea
+                    aria-label="摘要"
                     value={extraction.flags.summary}
                     onChange={(e) =>
                       onChange({
@@ -1177,7 +1199,7 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
                       })
                     }
                     placeholder="-"
-                    className="flex-1 min-w-0 px-2.5 py-1.5 text-xs text-slate-800 bg-transparent focus:bg-blue-50/20 focus:outline-none resize-y leading-relaxed"
+                    className="flex-1 min-w-0 px-2.5 py-1.5 text-xs text-slate-800 bg-transparent focus:bg-blue-50/20 focus:outline-none leading-relaxed"
                   />
                 </div>
               </div>

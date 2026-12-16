@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { auditDrawing, evaluateAudit } from '../server/drawingAudit.ts';
+import { measurementKey } from '../server/auditNumbers.ts';
+import { auditTableTarget } from '../src/lib/auditTarget.ts';
 import { analyzeBaseline } from '../server/extraction.ts';
 import { mergeTitleDeclarations } from '../server/titleDeclarations.ts';
 import type { PageGeometry } from '../src/lib/pageGeometry.ts';
@@ -21,6 +23,58 @@ function sample() {
   return data;
 }
 const ok = { ok: true, issues: [] };
+test('合并的编号条款按内容计数，漏号、重复和实质差异仍复核', () => {
+  const data = sample();
+  const lines = Array.from({ length: 7 }, (_, i) => (i + 1) + '.焊丝直径Φ1.6-2.0mm。');
+  const good = { ...report, counts: { ...report.counts, tech: 7 } };
+  for (const separator of ['', '\n']) {
+    data.technical_requirements = ['技术要求及说明：' + lines.join(separator)];
+    assert.equal(evaluateAudit(data, null, good).status, 'passed');
+    assert.equal(data.technical_requirements.length, 1);
+    const bad = evaluateAudit(data, null, { ...good, tech: { ok: false, issues: ['第2条焊丝直径不一致'] } });
+    assert.deepEqual(bad.issues.map(i => i.message), ['第2条焊丝直径不一致']);
+  }
+  for (const replacement of ['', lines[2]]) {
+    data.technical_requirements = [lines.join('').replace(lines[1], replacement)];
+    assert.equal(evaluateAudit(data, null, good).status, 'needs_review');
+  }
+});
+
+test('工程量精确比较范围及公差，标识、单位和有效数位不放宽', () => {
+  for (const [a, b] of [
+    ['Φ1.6-2mm', 'Φ1.60-2.0mm'], ['10±0.1mm', '10.00±0.100mm'],
+    ['压力0,20 MPa', '压力0.2MPa'], ['L=1500', 'L=1500.00'],
+  ]) assert.equal(measurementKey(a), measurementKey(b));
+  for (const [a, b] of [
+    ['Φ1.6-2mm', 'Φ1.6-2.0000000000000001mm'], ['2mm', '2cm'], ['-2mm', '2mm'],
+    ['10±0.1mm', '10±0.01mm'], ['DG-1.0', 'DG-1'], ['版本2.0', '版本2'],
+  ]) assert.notEqual(measurementKey(a), measurementKey(b));
+});
+
+test('合并条款中的等值读数同时通过原文和模型核验，不过滤同组其他差异', () => {
+  const data = sample();
+  data.technical_requirements = ['1.去毛刺。2.焊丝直径Φ1.6-2mm。'];
+  const geometry = { blocks: [], texts: [{ text: '2.焊丝直径Φ1.60-2.0mm。', box: [1, 2, 3, 4] as [number, number, number, number] }] };
+  const issues = ['第2条焊丝直径Φ1.6-2mm，原图为Φ1.6-2.0mm'];
+  const result = { ...report, counts: { ...report.counts, tech: 2 }, tech: { ok: false, issues } };
+  assert.equal(evaluateAudit(data, null, result, geometry).status, 'passed');
+  assert.equal(data.technical_requirements[0], '1.去毛刺。2.焊丝直径Φ1.6-2mm。');
+  issues.push('第2条焊丝直径Φ1.6-2mm，原图为Φ1.6-2.1mm', '第2条遗漏焊接条件');
+  assert.deepEqual(evaluateAudit(data, null, result, geometry).issues.map(i => i.message), issues.slice(1));
+  geometry.texts[0].text = '2.焊丝直径Φ1.60-2.1mm。';
+  assert.equal(evaluateAudit(data, null, { ...result, tech: ok }, geometry).status, 'needs_review');
+});
+
+test('附表提示按表名和数据行定位，歧义或越界时回退', () => {
+  const tables = ['管口明细栏', '设计数据表'].map(name => ({
+    id: name, table_name: name, table_type: name, headers: ['值'], rows: Array(10).fill(['']),
+  }));
+  assert.deepEqual(auditTableTarget(tables, '设计数据表行5数值空，原图为常压'), { id: '设计数据表', row: 5 });
+  assert.deepEqual(auditTableTarget(tables, '管口明细栏行10备注空'), { id: '管口明细栏', row: 10 });
+  assert.deepEqual(auditTableTarget(tables, '技术特性表第 11 行'), { id: '设计数据表', row: undefined });
+  assert.equal(auditTableTarget(tables, '附表数量不符'), undefined);
+  assert.equal(auditTableTarget([...tables, tables[1]], '设计数据表行1'), undefined);
+});
 const report = {
   title: ok,
   bom: ok,
@@ -147,6 +201,7 @@ test('CAD 表头、数值、单位和数量独立校验，不能用模型通过�
     ],
   });
   const good = { ...noNumber, counts: { ...report.counts, tables: [2] } };
+  data.other_tables[0].rows[0][1] = '0.200';
   assert.equal(evaluateAudit(data, cad, good).status, 'passed');
   for (const [index, value] of [
     [1, '0.3'],
@@ -531,7 +586,7 @@ test('明细与附表修正暂存，技术要求扩大取证后统一复验，�
         },
       ],
     },
-    { ...report, counts, readback: ['3', '1.6', '去毛刺'] },
+    { ...report, counts, readback: ['3.0', '1.60', '去毛刺'] },
   );
   const audit = await auditDrawing(data, image, model, new Progress(), null);
   assert.equal(audit.status, 'passed');

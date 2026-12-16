@@ -11,6 +11,7 @@ import { findEnclosingRegion } from '../lib/alignDrawing';
 import { isLogoField, isLogoRegion } from '../lib/titleFields';
 import { validBox as isValidBox } from '../lib/pageGeometry';
 import { useDrawingPage } from '../lib/useDrawingPage';
+import { auditTableTarget } from '../lib/auditTarget';
 import type { ParsingSession } from '../lib/useParsing';
 import { TraceButton, PreparingDrawing } from './ParseProgress';
 import { ParsingChat } from './ParsingChat';
@@ -148,13 +149,16 @@ function resolveHighlightById(
   // 6. Other engineering table -> show matching 工程附表 region + exact table box_2d
   const tbl = ex.other_tables.find((t) => t.id === id);
   if (tbl) {
+    const sharedBom = /管口.*明细/.test(tbl.table_name)
+      ? regions.filter(r => r.region_type === '明细栏' && isValidBox(r.box_2d)) : [];
     const parentRegion =
-      findEnclosingRegion(tbl.box_2d, regions, ['工程附表']) ||
+      (isValidBox(tbl.box_2d) && findEnclosingRegion(tbl.box_2d, regions, ['工程附表'])) ||
       regions.find(
         (r) =>
           r.region_type === '工程附表' &&
-          (r.label.includes(tbl.table_name) || tbl.table_name.includes(r.label))
-      );
+          r.label && (r.label.includes(tbl.table_name) || tbl.table_name.includes(r.label) ||
+            (tbl.table_name === '设计数据表' && r.label === '技术特性表'))
+      ) || (sharedBom.length === 1 ? sharedBom[0] : undefined);
     const targetBox = isValidBox(tbl.box_2d) ? tbl.box_2d : parentRegion?.box_2d;
     if (!targetBox) return null;
     return {
@@ -203,6 +207,7 @@ export function DrawingParsingView({ drawings, session, onManage, settings, onOp
   const [canvasHoverTarget, setCanvasHoverTarget] = useState<HighlightTarget | null>(null);
   const [scrollRequest, setScrollRequest] = useState<{
     section: InspectorSectionId;
+    table?: ReturnType<typeof auditTableTarget>;
     nonce: number;
   } | null>(null);
 
@@ -530,7 +535,14 @@ export function DrawingParsingView({ drawings, session, onManage, settings, onOp
                     <button key={i} className="mt-1 block w-full break-words text-left leading-5 hover:underline"
                       onClick={() => {
                         openResult();
-                        if (section !== 'audit') requestScrollTo(section);
+                        if (section === 'tables' && activeRecord) {
+                          const table = auditTableTarget(activeRecord.extraction.other_tables, message);
+                          setSelectedId(table?.id ?? null);
+                          setScrollRequest({ section, table, nonce: Date.now() });
+                        } else if (section !== 'audit') {
+                          setSelectedId(section === 'tech' && activeRecord?.extraction.technical_requirements.length === 1 ? 'tech:0' : null);
+                          requestScrollTo(section);
+                        }
                       }}>
                       <span className="font-medium text-amber-800">{auditLabels[section]} · </span>{message}
                     </button>

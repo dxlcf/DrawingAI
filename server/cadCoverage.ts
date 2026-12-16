@@ -1,6 +1,7 @@
 import type { DrawingExtractionResult as Data, LayoutRegion } from '../src/types/drawing.ts';
 import { portSchedule, type CadPage } from './dwg.ts';
 import { designRows, numberedBlock, noteKind } from './cadEvidence.ts';
+import { cellKey, measurementKey } from './auditNumbers.ts';
 
 const exact = (s: string) => s.normalize('NFKC').replace(/\s+/g, '');
 const equal = (a: string[], b: string[]) => a.length === b.length && a.every((v, i) => exact(v) === exact(b[i]));
@@ -58,7 +59,8 @@ export function tableMatches(source: ReturnType<typeof cadTables>[number], table
     source.name.test(table.table_name) &&
     equal(source.headers, table.headers) &&
     source.rows.length === table.rows.length &&
-    source.rows.every((row, i) => equal(row, table.rows[i]))
+    source.rows.every((row, i) => row.length === table.rows[i].length &&
+      row.every((v, j) => cellKey(v, source.headers[j]) === cellKey(table.rows[i][j], source.headers[j])))
   );
 }
 
@@ -79,7 +81,8 @@ export function inventory(data: Data, cad: CadPage) {
     ...cad.texts.filter((m) => !grouped.has(m)).map((m) => ({ ...m, kind: noteKind(m.text) })),
   ];
   const locate = (s: string, tech: boolean) => {
-    const i = pool.findIndex((m) => exact(m.text) === exact(s) && (!m.kind || (m.kind === '技术要求') === tech));
+    const key = measurementKey(s);
+    const i = pool.findIndex((m) => measurementKey(m.text) === key && (!m.kind || (m.kind === '技术要求') === tech));
     if (i < 0) return;
     const [m] = pool.splice(i, 1);
     return [m.y, m.x, m.text, m.text.split('\n').length];
