@@ -298,6 +298,53 @@ test('转换出的 PDF 仅保留一处同值标注时，优先保留 DWG 实测�
   assert.deepEqual(data.semantic_dimensions.map(d => d.box_2d), [measured, printed]);
 });
 
+test('DWG 同组引线按 CAD 位置排除表内文字，保留视图同文、技术要求和原生尺寸', () => {
+  const table: Box2D = [20, 680, 590, 980];
+  const data = assemble({
+    sheet: 'A2', ports: [], bom: [], title: {},
+    texts: [
+      { x: 800, y: 300, text: 'NB/T47013.2-2015' },
+      { x: 200, y: 300, text: 'NB/T47013.2-2015' },
+      { x: 800, y: 700, text: '/', box_2d: [690, 790, 710, 810] },
+      { x: 800, y: 900, text: '制图' },
+      { x: 800, y: 500, text: '焊后清理。' },
+      { x: 500, y: 900, text: '材料' },
+    ],
+    dimensions: [{ x: 800, y: 300, text: '25' }],
+  }, {
+    layout: [['视图区', '主视图', [50, 50, 500, 500]], ['工程附表', '设计数据表', table],
+      ['标题栏', '标题栏', [800, 680, 980, 980]], ['明细栏', '明细栏', [800, 400, 980, 680]]],
+    tables: [{ table_name: '管口表', rows: [['a']], box_2d: [600, 680, 780, 980] }],
+    notes: [['引线注释', [0, 1, 2, 3, 5], table], ['技术要求', [4], table]], dims: [],
+  });
+  assert.deepEqual(data.semantic_dimensions.map(d => d.value), ['NB/T47013.2-2015', '25']);
+  assert.deepEqual(data.technical_requirements, ['焊后清理。']);
+  assert.equal(data.other_tables.length, 1);
+});
+
+test('DWG 通过明细和带伸出长度的管口表补齐视图标识，同文按位置保留', () => {
+  const line = (y: number, cells: string[]) => cells.map((text, i) => ({ text, x: 700 + i * 60, y }));
+  const data = assemble({
+    sheet: 'A2', ports: [], title: {}, dimensions: [],
+    bom: [['1', '', '支座', '', '1', '', '', '']],
+    texts: [
+      { x: 100, y: 100, text: '1' }, { x: 150, y: 100, text: '2' },
+      { x: 200, y: 100, text: 'm' }, { x: 300, y: 100, text: 'm' },
+      { x: 200, y: 200, text: 'n1' }, { x: 300, y: 200, text: 'n1~n2' },
+      { x: 400, y: 200, text: 'm,n1' }, { x: 450, y: 200, text: 'n3' },
+      { x: 450, y: 700, text: '1' }, { x: 550, y: 300, text: 'm' },
+      ...line(300, ['符号', '公称尺寸', '用途或名称', '接管伸出长度']),
+      ...line(320, ['m', '50', '出口', '150']), ...line(340, ['n1,n2', '80', '手孔', '/']),
+    ],
+  }, {
+    layout: [['视图区', '主视图', [50, 50, 500, 600]], ['明细栏', '明细栏', [250, 500, 450, 600]]],
+    notes: [['引线注释', [2, 3], [20, 40, 50, 60]]], dims: [],
+  });
+  assert.deepEqual(data.semantic_dimensions.map(d => d.value), ['1', 'm', 'm', 'n1', 'n1~n2', 'm,n1']);
+  assert.deepEqual(data.semantic_dimensions.slice(1, 3).map(d => d.box_2d[1]), [192, 292]);
+  assert.equal(data.other_tables[0].rows.length, 2);
+});
+
 test('归一化小数框，丢弃无效分区且保留暂时无法定位的尺寸', () => {
   const result = normalizeExtraction({
     layout_regions: [{ box_2d: [0.56, 0.36, 0.32, 0.73] }, { box_2d: [null, '', 80, 10] }],

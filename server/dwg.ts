@@ -348,7 +348,8 @@ export function portSchedule(texts: Mark[]) {
   if (
     headers.length < 3 ||
     !headers.some((t) => /公称/.test(t.text)) ||
-    !/用途|名称/.test(headers.at(-1)!.text)
+    !(/用途|名称/.test(headers.at(-1)!.text) ||
+      (/^(接管)?伸出长度/.test(headers.at(-1)!.text) && /用途|名称/.test(headers.at(-2)!.text)))
   )
     return;
   const step = Math.min(...headers.slice(1).map((t, i) => t.x - headers[i].x));
