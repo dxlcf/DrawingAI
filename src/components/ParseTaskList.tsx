@@ -114,7 +114,7 @@ export function ParseTaskList({ drawings, session, onCollapse }: Props) {
           {query.trim() ? '重试匹配的 ' : '重试全部 '}{filtered.length} 项
         </button>
       )}
-      <div className="relative min-h-0 flex-1 divide-y divide-slate-100 overflow-y-auto border-t border-slate-100">
+      <div className="relative min-h-0 flex-1 overflow-y-auto border-t border-slate-200">
         {filtered.map((d) => {
           const status = session.status(d);
           const path = d.relativePath || d.fileName;
@@ -130,8 +130,9 @@ export function ParseTaskList({ drawings, session, onCollapse }: Props) {
           const completed = steps.filter((s) => s.status === 'done').length;
           return (
             <div key={d.id} ref={selected ? activeRow : null}
-              className={'border-l-2 px-3 py-2.5 text-xs ' + (selected ? 'border-blue-600 bg-blue-50/80' : 'border-transparent hover:bg-slate-50')}>
-              <button className="block w-full text-left" disabled={session.saving} aria-pressed={selected}
+              className={'relative isolate border-b border-b-slate-200 border-l-2 px-3 py-2.5 text-xs ' +
+                (selected ? 'border-l-blue-600 bg-blue-50/80' : 'border-l-transparent hover:bg-slate-50')}>
+              <button className="block w-full text-left after:absolute after:inset-0 after:z-10 focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-blue-600 focus-visible:after:ring-inset" disabled={session.saving} aria-pressed={selected}
                 onClick={() => session.select(d)} title={path}>
                 <span className="block truncate font-medium">{d.fileName}</span>
                 {d.relativePath && <span className="mt-1 block truncate text-[11px] text-slate-500">{d.relativePath}</span>}
@@ -151,15 +152,17 @@ export function ParseTaskList({ drawings, session, onCollapse }: Props) {
                 )}
                 {isRunning && <span className="truncate text-[11px] text-blue-700" title={stage}>{stage || '处理中'} · {completed}/{steps.length}</span>}
                 {queued && (
-                  <button className="inline-flex items-center gap-1 py-1 text-[11px] text-slate-600 tabular-nums hover:text-red-700"
-                    title={action} aria-label={action + ' ' + path} onClick={() => session.remove(d.id)}>
+                  <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-slate-600 tabular-nums">
                     {retry && <span>{retry.number}/{AUTO_RETRY_DELAYS_MS.length} ·</span>}
                     {retry?.seconds ? retry.seconds + ' 秒后' : '第 ' + queued.queuePosition + ' 位'}
-                    <X className="size-3.5" />
-                  </button>
+                    <button className="relative z-20 inline-flex size-6 items-center justify-center rounded hover:bg-red-50 hover:text-red-700"
+                      title={action} aria-label={action + ' ' + path} onClick={() => session.remove(d.id)}>
+                      <X className="size-3.5" />
+                    </button>
+                  </span>
                 )}
                 {(status === 'error' || status === 'stopped') && (
-                  <button className="inline-flex items-center gap-1 rounded bg-white px-1.5 py-1 text-blue-700 ring-1 ring-slate-200 hover:bg-blue-50"
+                  <button className="relative z-20 inline-flex items-center gap-1 rounded bg-white px-1.5 py-1 text-blue-700 ring-1 ring-slate-200 hover:bg-blue-50"
                     aria-label={'重试 ' + path} onClick={() => session.retry(d)} disabled={session.saving || session.locked(d.id)}>
                     <RotateCw className="size-3" />重试
                   </button>
