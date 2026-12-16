@@ -22,6 +22,21 @@ export interface SheetChoice extends SheetFrame {
   name: string;
 }
 
+// 模型空间可能按不同比例绘制，按标准纸张面积比较，保留同规格的独立分区。
+export function preferredSheets(sheets: SheetChoice[]) {
+  const minimum = new Map<string, number>();
+  const entries = sheets.map(sheet => {
+    const number = sheet.number.trim().toUpperCase();
+    const id = JSON.stringify([number, sheet.name.trim()]);
+    const size = sizes[sheet.sheet];
+    if (!number || !size) return { sheet };
+    const area = size[0] * size[1];
+    minimum.set(id, Math.min(minimum.get(id) ?? Infinity, area));
+    return { sheet, id, area };
+  });
+  return entries.filter(e => !e.id || e.area === minimum.get(e.id)).map(e => e.sheet);
+}
+
 // Require both rectangles: an aspect ratio alone also matches arbitrary parts.
 function borderFrames(polylines: Point[][]) {
   const frames: SheetFrame[] = [];

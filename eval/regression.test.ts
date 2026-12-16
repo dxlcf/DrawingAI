@@ -8,8 +8,20 @@ import { pageFromDatabase, alignMergedCells, borderFrame, cadText, looseParts, p
 import { resolveOpenAiConfig } from '../server/model.ts';
 import { compare, iou, layout, measure, norm, type Label } from './metrics.ts';
 import { root, samples, verified } from './dataset.ts';
-import { drawingSheets, frameKey, sheetPdfOptions } from '../src/lib/drawingSheet.ts';
+import { drawingSheets, frameKey, preferredSheets, sheetPdfOptions } from '../src/lib/drawingSheet.ts';
 import { fitChineseLabel, fitMTextHeight } from '../src/lib/cadTextFit.ts';
+
+test('DWG 分图按实际纸张规格取小图幅，保留原序号、不同图名及无法确定的分区', () => {
+  const frame = (key: string, sheet: string, number = 'DEMO-001', name = '示例总图') =>
+    ({ key, sheet, number, name, origin: { x: 0, y: 0 }, w: 100, h: 100 });
+  const sheets = [
+    frame('1', 'A1'), frame('2', 'A2', 'B'), frame('3', 'A3'), frame('4', 'A1'),
+    frame('5', 'A4', 'DEMO-001', '支座'), frame('6', 'A1', ''), frame('7', 'A3', ''),
+    frame('8', 'A2', 'B'),
+  ];
+  assert.deepEqual(preferredSheets(sheets).map(s => s.key), ['2', '3', '5', '6', '7', '8']);
+  assert.deepEqual(preferredSheets([sheets[2], sheets[0]]), [sheets[2]]);
+});
 
 test('DWG 同号多图框按位置独立识别，混合图框去重且排除隐藏图层', () => {
   const insert = (x: number, layer = '0') => ({

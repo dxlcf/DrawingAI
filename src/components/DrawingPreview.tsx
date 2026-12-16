@@ -174,7 +174,7 @@ export function DrawingPreview({ record, onClose, onOpen, busy, submissionError,
                 </button>;
               })}
             </div>
-            {standalone && onSplit && <button className="rounded-md bg-blue-50 px-3 py-2 font-medium text-blue-700 hover:bg-blue-100" disabled={busy} onClick={onSplit}>识别图框并拆图</button>}
+            {standalone && onSplit && <button className="rounded-md bg-blue-50 px-3 py-2 font-medium text-blue-700 hover:bg-blue-100" disabled={busy} onClick={onSplit}>查看图框分区</button>}
             {standalone && (status === 'ready' || vector) && view !== 'search' && (
               <button className="inline-flex cursor-pointer items-center gap-1 text-slate-600 hover:text-blue-700 disabled:opacity-50"
                 disabled={generating} onClick={() => {

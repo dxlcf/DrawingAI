@@ -15,7 +15,8 @@ import { downloadFile } from '../lib/exportUtils';
 import { base64ToUint8Array } from '../lib/pdfPipeline';
 import { formatBytes } from '../lib/progress';
 import { BomExplorerView } from './BomExplorerView';
-import { SheetPicker, detectSheets, type SheetSource } from './SheetPicker';
+import { preferredSheets } from '../lib/drawingSheet';
+import { SheetPicker, detectSheets, splitDrawing, type SheetSource } from './SheetPicker';
 import { DrawingPreview } from './DrawingPreview';
 import { StatusBadge } from './DrawingStatus';
 
@@ -62,7 +63,7 @@ export function DrawingManagementView({ drawings, results, session, onQueue, onS
   const [grid, setGrid] = useState(false);
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('');
-  const [splits, setSplits] = useState<SheetSource[]>([]);
+  const [split, setSplit] = useState<SheetSource>();
   const [preview, setPreview] = useState<DrawingRecord>();
   const [dragging, setDragging] = useState(false);
   const [moving, setMoving] = useState(false);
@@ -90,7 +91,7 @@ export function DrawingManagementView({ drawings, results, session, onQueue, onS
     try {
       const sheets = await detectSheets(parent.sourceFiles![0]);
       if (sheets.length < 2) setNotice('未识别到多个标准图框，可直接解析主图。');
-      else setSplits([{ parent, sheets }]);
+      else setSplit({ parent, sheets });
     } catch (err) {
       setError(storageError(err));
     } finally {
@@ -98,31 +99,41 @@ export function DrawingManagementView({ drawings, results, session, onQueue, onS
     }
   }
 
-  async function saveSheets(records: DrawingRecord[], parse: boolean) {
-    setUploading(true);
-    setUploadProgress('拆图');
+  async function saveSheets(records: DrawingRecord[], failures: string[]) {
     const saved: DrawingRecord[] = [];
-    const failures: string[] = [];
     for (const record of records) {
       try {
         await onSave(record);
         saved.push(record);
       } catch (err) {
-        failures.push('图框 ' + record.dwgSheet!.index + ' · ' + storageError(err));
+        failures.push(record.fileName + ' · ' + storageError(err));
       }
     }
-    let submitted = false;
+    return saved;
+  }
+
+  async function submitUploads(records: DrawingRecord[], failures: string[]) {
+    if (!records.length) return false;
     try {
-      if (parse && saved.length) {
-        submitted = await session.addUploads(saved);
-        if (!submitted) failures.push('请在图纸列表中重新提交解析。');
-      }
+      if (await session.addUploads(records)) return true;
+      failures.push('请在图纸列表中重新提交解析。');
     } catch (err) {
       failures.push(storageError(err));
-    } finally {
+    }
+    return false;
+  }
+
+  async function addMissingSheets(records: DrawingRecord[]) {
+    setUploading(true);
+    setUploadProgress('拆图');
+    const failures: string[] = [];
+    try {
+      const saved = await saveSheets(records, failures);
+      const submitted = await submitUploads(saved, failures);
       setError(failures.join(' / '));
       setNotice('已保留原图，新增 ' + saved.length + ' 张分图' + (submitted ? '，已提交解析' : ''));
-      setSplits(list => list.slice(1));
+      setSplit(undefined);
+    } finally {
       setUploading(false);
     }
   }
@@ -141,7 +152,8 @@ export function DrawingManagementView({ drawings, results, session, onQueue, onS
     const groups = groupUploads(supported);
     const failures: string[] = [];
     const saved: DrawingRecord[] = [];
-    const pending: SheetSource[] = [];
+    let originals = 0;
+    let omitted = 0;
     for (const [index, group] of groups.entries()) {
       setUploadProgress((index + 1) + ' / ' + groups.length);
       try {
@@ -151,7 +163,11 @@ export function DrawingManagementView({ drawings, results, session, onQueue, onS
           try {
             const sheets = await detectSheets(group[0]);
             if (sheets.length > 1) {
-              pending.push({ parent: drawing, sheets });
+              originals++;
+              const preferred = preferredSheets(sheets);
+              omitted += sheets.length - preferred.length;
+              const records = preferred.map(s => splitDrawing(drawing, s, sheets.indexOf(s) + 1));
+              saved.push(...await saveSheets(records, failures));
               continue;
             }
           } catch (err) {
@@ -166,24 +182,16 @@ export function DrawingManagementView({ drawings, results, session, onQueue, onS
     }
     const count = saved.length;
     const summary = [];
-    let submitted = false;
-    if (autoParse && count) {
-      try {
-        submitted = await session.addUploads(saved);
-        if (!submitted) failures.push('自动提交未完成，请在列表中选择图纸后手动解析。');
-      } catch (err) {
-        failures.push(storageError(err));
-      }
-    }
-    if (count) summary.push('已保存 ' + count + ' 份图纸' + (submitted ? '，后端已接收解析任务，可关闭页面' : ''));
-    if (pending.length) {
-      summary.push('已保存 ' + pending.length + ' 份多图框原件，请选择需要的分图');
-      setSplits(pending);
-    }
+    const targets = saved.filter(d => autoParse || d.dwgSheet);
+    const submitted = await submitUploads(targets, failures);
+    if (originals) summary.push('已保留 ' + originals + ' 份多图框原件');
+    if (omitted) summary.push('已跳过 ' + omitted + ' 张同图大图幅');
+    if (count) summary.push('已保存 ' + count + ' 张图纸');
+    if (submitted) summary.push(targets.length + ' 张已提交解析，可关闭页面');
     if (skipped) summary.push('已跳过 ' + skipped + ' 个不支持的文件');
-    setNotice(count || pending.length ? summary.join('，') : '');
+    setNotice(count || originals ? summary.join('，') : '');
     if (!groups.length) failures.unshift('未找到支持的图纸');
-    setError([...failures, ...(count || pending.length ? [] : summary)].join(' / '));
+    setError([...failures, ...(count || originals ? [] : summary)].join(' / '));
     setUploading(false);
   }
 
@@ -406,11 +414,12 @@ export function DrawingManagementView({ drawings, results, session, onQueue, onS
             </span>
           </div>
           {tab === 'files' && <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs text-slate-500">多图框 DWG 自动拆分并解析</span>
             <label className="mr-2 inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700"
-              title="勾选后，将本次保存成功的图纸一起提交到后端解析">
+              title="勾选后，其他文件也会自动提交解析">
               <input type="checkbox" className="size-4 accent-blue-600" checked={autoParse}
                 disabled={uploading || session.saving} onChange={(e) => setAutoParse(e.target.checked)} />
-              上传后自动解析
+              其他文件上传后自动解析
             </label>
             <button className="action-secondary" disabled={uploading || session.saving} onClick={() => folderInput.current?.click()}>
               <FolderOpen className="size-4" />上传文件夹
@@ -550,9 +559,9 @@ export function DrawingManagementView({ drawings, results, session, onQueue, onS
           </p>
         </div>
       )}
-      {splits[0] && <SheetPicker key={splits[0].parent.id} {...splits[0]} busy={uploading}
-        existing={new Set(drawings.flatMap(d => d.dwgSheet?.parentId === splits[0].parent.id ? [d.dwgSheet.key] : []))}
-        onSave={saveSheets} onClose={() => setSplits(list => list.slice(1))} />}
+      {split && <SheetPicker key={split.parent.id} {...split} busy={uploading}
+        existing={new Set(drawings.flatMap(d => d.dwgSheet?.parentId === split.parent.id ? [d.dwgSheet.key] : []))}
+        onSave={addMissingSheets} onClose={() => setSplit(undefined)} />}
       {preview && <DrawingPreview record={preview} onSplit={() => void inspectSheets(preview)} submissionError={session.error} busy={session.saving || uploading || session.locked(preview.id)} onOpen={onOpen} onClose={() => setPreview(undefined)} />}
     </div>
   );

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Loader2, ScanLine, X } from 'lucide-react';
 import type { DrawingRecord } from '../types/drawing';
-import type { SheetChoice } from '../lib/drawingSheet';
+import { preferredSheets, type SheetChoice } from '../lib/drawingSheet';
 import { newDrawing } from '../lib/drawingLibrary';
 import { useQuickDwg } from '../lib/dwgPreview';
 import { PreviewJob } from '../lib/previewJob';
@@ -34,16 +34,15 @@ interface Props extends SheetSource {
   existing: Set<string>;
   busy: boolean;
   onClose: () => void;
-  onSave: (records: DrawingRecord[], parse: boolean) => void;
+  onSave: (records: DrawingRecord[]) => void;
 }
 
 export function SheetPicker({ parent, sheets, existing, busy, onClose, onSave }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [chosen, setChosen] = useState(new Set<string>());
   const [focus, setFocus] = useState(0);
   const [fallback, setFallback] = useState<{ key: string; image?: string; error?: string }>();
-  const available = sheets.filter(s => !existing.has(s.key));
-  const selected = available.filter(s => chosen.has(s.key));
+  const preferred = new Set(preferredSheets(sheets));
+  const available = sheets.filter(s => preferred.has(s) && !existing.has(s.key));
   const current = sheets[focus];
   const quick = useQuickDwg(parent.sourceFiles?.[0], current);
   const backup = fallback?.key === current.key ? fallback : undefined;
@@ -69,16 +68,16 @@ export function SheetPicker({ parent, sheets, existing, busy, onClose, onSave }:
     return () => { clearTimeout(timer); job.stop(); };
   }, [parent, current, focus, quick, backup]);
 
-  function save(parse: boolean) {
-    onSave(selected.map(s => splitDrawing(parent, s, sheets.indexOf(s) + 1)), parse);
+  function save() {
+    onSave(available.map(s => splitDrawing(parent, s, sheets.indexOf(s) + 1)));
   }
 
-  return <dialog ref={dialog} aria-label="选择图框" onCancel={e => { e.preventDefault(); if (!busy) onClose(); }}
+  return <dialog ref={dialog} aria-label="图框预览" onCancel={e => { e.preventDefault(); if (!busy) onClose(); }}
     className="m-auto h-[min(86dvh,780px)] w-[min(96vw,1120px)] rounded-xl bg-white text-sm text-slate-900 shadow-xl backdrop:bg-slate-950/50">
     <div className="flex h-full flex-col">
       <header className="flex items-center gap-3 border-b border-slate-200 px-4 py-3">
         <ScanLine className="size-5 shrink-0 text-blue-600" />
-        <div className="min-w-0"><h2 className="font-semibold">选择图框 · 共 {sheets.length} 张</h2>
+        <div className="min-w-0"><h2 className="font-semibold">图框预览 · 共 {sheets.length} 张</h2>
           <p className="truncate text-xs text-slate-500">{parent.fileName}</p></div>
         <button className="icon-action ml-auto" aria-label="关闭拆图" disabled={busy} onClick={onClose}><X className="size-5" /></button>
       </header>
@@ -91,35 +90,23 @@ export function SheetPicker({ parent, sheets, existing, busy, onClose, onSave }:
         </div>
         <div className="flex min-h-0 flex-1 flex-col border-slate-200 md:w-80 md:flex-none md:border-r">
           <div className="flex justify-between border-b border-slate-100 px-4 py-2 text-xs text-slate-500">
-            <span>点击图名预览，勾选要拆出的图纸</span>
-            <button className="text-blue-700" disabled={busy || !available.length} onClick={() =>
-              setChosen(new Set(selected.length === available.length ? [] : available.map(s => s.key)))}>
-              {selected.length && selected.length === available.length ? '清空' : '全选'}</button>
+            <span>点击图名切换预览</span>
           </div>
           <div className="min-h-0 overflow-y-auto">
-            {sheets.map((s, i) => <div key={s.key} className={'flex items-center border-l-3 pr-3 ' +
+            {sheets.map((s, i) => <div key={s.key} className={'flex items-center border-l-3 px-3 ' +
               (i === focus ? 'border-blue-600 bg-blue-50' : 'border-transparent hover:bg-slate-50')}>
-              <label className="flex p-3"><input type="checkbox" className="size-4 accent-blue-600" aria-label={'选择图框 ' + (i+1)}
-                checked={chosen.has(s.key) || existing.has(s.key)} disabled={busy || existing.has(s.key)}
-                onChange={e => {
-                  const next = new Set(chosen);
-                  if (e.target.checked) next.add(s.key); else next.delete(s.key);
-                  setChosen(next);
-                  setFocus(i);
-                }} /></label>
               <button type="button" className="min-w-0 flex-1 py-2.5 text-left" onClick={() => setFocus(i)} aria-pressed={focus === i}>
                 <span className="block truncate font-medium">{i+1}. {s.name || '未识别图名'}</span>
                 <span className="block truncate font-mono text-xs text-slate-500">{s.number || '待解析图号'}</span>
               </button>
-              <span className="text-xs text-slate-500">{existing.has(s.key) ? '已拆分' : s.sheet}</span>
+              <span className="text-xs text-slate-500">{s.sheet}{existing.has(s.key) ? ' · 已拆分' : !preferred.has(s) ? ' · 同图大图幅' : ''}</span>
             </div>)}
           </div>
         </div>
       </div>
       <footer className="flex flex-wrap items-center gap-2 border-t border-slate-200 p-3">
-        <p className="mr-auto text-xs text-slate-600">已选 {selected.length} 张 · 保留原始 DWG，每张独立入库</p>
-        <button className="action-secondary" disabled={busy || !selected.length} onClick={() => save(false)}>仅保存</button>
-        <button className="action-primary" disabled={busy || !selected.length} onClick={() => save(true)}>{busy ? '处理中…' : '拆分并解析'}</button>
+        <p className="mr-auto text-xs text-slate-600">同图优先小图幅 · 还可拆分 {available.length} 张</p>
+        {available.length > 0 && <button className="action-primary" disabled={busy} onClick={save}>{busy ? '处理中…' : '补齐分图并解析'}</button>}
       </footer>
     </div>
   </dialog>;
