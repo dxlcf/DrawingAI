@@ -72,7 +72,7 @@ Invoke-WebRequest "$base/dwg-to-pdf" -Method Post -Form @{file=$file} -OutFile "
 | --- | --- |
 | `POST /` | 以 `multipart/form-data` 提交 `manifest` 和按顺序排列的 `files`，每个文件最大 50 MB，返回 202 和队列快照 |
 | `GET /` | 查询当前图纸库的任务状态、实时步骤和后端并发上限。等待重试时状态为 `queued`，`retry` 提供下次重试序号和剩余秒数。可执行的排队任务提供 `queuePosition`，解析记录中的 `autoRetries` 为已开始的自动重试次数 |
-| `PUT /concurrency` | 保存全局设置，如 `{"concurrency":2}` |
+| `PUT /concurrency` | 保存全局解析并发数，取值为 1–100 的整数，如 `{"concurrency":2}` |
 | `GET /:id/preview`、`GET /:id/result` | 读取运行中任务的预览或已结束任务的待同步结果 |
 | `POST /:id/ack`、`POST /:id/stop` | 确认结果已保存，或停止运行、移出排队中的任务 |
 | `DELETE /drawing/:id` | 删除已结束的图纸任务记录 |

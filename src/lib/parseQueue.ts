@@ -1,7 +1,7 @@
 import type { AppSettings, DrawingRecord, LayoutRegion, SourceFileFormat } from '../types/drawing.ts';
 import type { ParseTrace } from './progress.ts';
 
-export const MAX_CONCURRENCY = 8;
+export const MAX_CONCURRENCY = 100;
 export const AUTO_RETRY_DELAYS_MS = [5_000, 15_000] as const;
 export function validConcurrency(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_CONCURRENCY;

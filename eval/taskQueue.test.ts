@@ -84,7 +84,10 @@ test('后端队列独立执行、动态调整并发、按图纸库隔离并支�
   const configure = (concurrency: number) => call('/concurrency', 'PUT', JSON.stringify({ concurrency }));
   assert.equal((await fetch(url)).status, 401);
   assert.equal((await list()).concurrency, 1);
-  for (const value of [0, 1.5, 9]) assert.equal((await configure(value)).status, 409);
+  assert.ok((await configure(100)).ok);
+  for (const value of [0, 1.5, 101]) assert.equal((await configure(value)).status, 409);
+  assert.equal((await list()).concurrency, 100);
+  assert.ok((await configure(1)).ok);
   const res = await submit(['a', 'b', 'c', 'd', 'e']);
   assert.equal(res.status, 202);
   const submitted: TaskSnapshot = await res.json();
