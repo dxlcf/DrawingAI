@@ -12,7 +12,7 @@
     "eval:score": "tsx eval/score.ts",
     "eval:review": "tsx eval/review.ts",
     "test": "node --import tsx --test eval/regression.test.ts eval/positioning.test.ts eval/tableRecognition.test.ts eval/drawingAudit.test.ts eval/progress.test.ts eval/drawingLibrary.test.ts eval/taskQueue.test.ts eval/bom.test.ts eval/search.test.ts",
-    "dev": "tsx server.ts",
+    "dev": "tsx watch --include \"server/**/*.ts\" --include \"server/**/*.py\" --include .env server.ts",
     "start": "node server.ts",
     "build": "vite build",
     "preview": "vite preview",

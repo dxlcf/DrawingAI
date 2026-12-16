@@ -8,6 +8,8 @@
 
 ## 本地开发
 
+`bun run dev` 默认监听代码修改。前端由 Vite 热更新，服务端入口、后端 TypeScript、CAD Python 脚本、服务端导入的共享模块或根目录 `.env` 变更时，开发服务会自动重启。重启会清空进程缓存，可能中断正在解析的任务。需要连续运行长任务时，可用 `bun run tsx server.ts` 暂时关闭后端监听。生产启动命令 `bun run start` 不监听文件变化。
+
 先按[快速开始](../README.md#快速开始)安装依赖并启动应用。Docker Compose 仅用于启动本地 Qdrant。连接已有向量服务时，直接设置 `QDRANT_URL`。
 
 | 配置项 | 默认行为 | 何时修改 |
