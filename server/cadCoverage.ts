@@ -1,10 +1,21 @@
 import type { DrawingExtractionResult as Data, LayoutRegion } from '../src/types/drawing.ts';
 import { portSchedule, type CadPage } from './dwg.ts';
-import { designRows, numberedBlock, noteKind } from './cadEvidence.ts';
+import { designRows, numberedBlock, noteKind, taggedPorts } from './cadEvidence.ts';
+import { designPanel } from './designPanel.ts';
+import { containsCenter, type PageGeometry } from '../src/lib/pageGeometry.ts';
 import { cellKey, measurementKey } from './auditNumbers.ts';
 
 const exact = (s: string) => s.normalize('NFKC').replace(/\s+/g, '');
 const equal = (a: string[], b: string[]) => a.length === b.length && a.every((v, i) => exact(v) === exact(b[i]));
+
+export function roughnessRegion(region: LayoutRegion, cad: CadPage, data: Data) {
+  const [top, left, bottom, right] = region.box_2d;
+  const marks = cad.texts.filter(m => m.x >= left && m.x <= right && m.y >= top && m.y <= bottom);
+  return marks.length === 2 && marks.some(m => /^其余(?:机加工面)?$/.test(exact(m.text))) &&
+    marks.some(m => /^\d+(?:\.\d+)?$/.test(m.text)) &&
+    marks.every(m => data.semantic_dimensions.some(d => d.category === '粗糙度' &&
+      exact(d.value) === exact(m.text) && containsCenter(region.box_2d, d.box_2d)));
+}
 
 // Only reclassify a region if an actual usage block occupies the box and
 // no other text in that box could be an omitted clause.
@@ -26,10 +37,13 @@ export function usageRegion(region: LayoutRegion, cad: CadPage, data: Data) {
   return found;
 }
 
-export function cadTables(cad: CadPage) {
-  const design = designRows(cad.texts),
-    schedule = portSchedule(cad.texts);
+export function cadTables(cad: CadPage, geometry?: PageGeometry) {
+  const panel = designPanel(cad.texts);
+  const design = !panel && designRows(cad.texts),
+    schedule = taggedPorts(cad.texts, geometry) ?? portSchedule(cad.texts);
   return [
+    ...(panel?.tables.map(t => ({ name: new RegExp('^' + t.table_name + '$'), label: t.table_name,
+      headers: t.headers, rows: t.rows })) ?? []),
     ...(design
       ? [
           {
@@ -66,8 +80,8 @@ export function tableMatches(source: ReturnType<typeof cadTables>[number], table
 
 // A compact inventory is safe only after local checks. Each native text
 // occurrence can back one candidate, even when the same phrase appears twice.
-export function inventory(data: Data, cad: CadPage) {
-  const tables = cadTables(cad);
+export function inventory(data: Data, cad: CadPage, geometry?: PageGeometry) {
+  const tables = cadTables(cad, geometry);
   if (
     data.bom_items.length !== cad.bom.length ||
     tables.length !== data.other_tables.length ||

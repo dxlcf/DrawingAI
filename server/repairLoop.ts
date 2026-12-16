@@ -356,6 +356,7 @@ export async function repairLoop(
       const checked = checkDrawing(
         { ...candidate, title_block: { ...candidate.title_block }, semantic_dimensions: [] },
         cad?.title,
+        undefined, cad?.texts,
       );
       requireValid(JSON.stringify(checked.title_block) === JSON.stringify(candidate.title_block));
       candidate.review_notes = checked.review_notes;

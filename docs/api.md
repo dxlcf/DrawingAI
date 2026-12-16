@@ -113,6 +113,8 @@ Invoke-RestMethod "$api/projects/default/search" -Headers $headers -Method Post 
 | `logo_text`、`logo_symbol` | 徽标中的可读文字、可见符号或图案描述。单独定位的徽标使用 `layout_regions[].region_type = "企业徽标"` |
 | `equipment_name`、`weight`、`release_date` | 设备名称、带原单位的重量、发布日期 |
 | `drawing_type`、`unit`、`sheet_number` | 图纸类别、单位、页次 |
+| `design_stage` | 设计阶段，如“施工图”，独立于图纸类别 |
+| `number_cell_text` | 图号格中未能归入正式图号的文字，保留原文和位置，不参与图号匹配 |
 
 可选的 `extraction.title_field_boxes` 以对应字段名保存取值位置，坐标始终相对整页左上角，按 `[上, 左, 下, 右]` 归一化到 0–1000。图签字段和徽标不计入 `standalone_texts`。明细仍写入 `bom_items`。进度事件新增 `tables` 步骤，位于 `vision` 或 `layout` 与 `semantic` 完成之后、`merge` 之前。没有可用区域时该步骤报告跳过。
 

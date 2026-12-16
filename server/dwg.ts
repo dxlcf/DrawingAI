@@ -56,6 +56,8 @@ export async function readDwg(data: Uint8Array, key?: string) {
 const partColumns = ['序号', '代号', '名称', '材料', '数量', '单重', '规格', '备注'];
 const titleTags: Record<string, string> = {
   'GEN-TITLE-DES1': '图名',
+  'GEN-TITLE-DES3': '图纸类别',
+  'GEN-TITLE-SJJD': '设计阶段',
   'GEN-TITLE-NR': '图号栏',
   'GEN-TITLE-MAT1': '材料栏',
   'GEN-TITLE-SCA': '比例',

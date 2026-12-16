@@ -2,10 +2,10 @@ import { normalizeTitleWeights } from './titleWeight.ts';
 import type { DrawingExtractionResult } from '../src/types/drawing.ts';
 import { canonical } from '../src/lib/searchValues.ts';
 import type { Mark } from './dwg.ts';
-import { category, drawingNumber } from './cadEvidence.ts';
+import { category, drawingNumber, sharedPortRow } from './cadEvidence.ts';
 
 // Only for machine extractions. An explicit CAD number wins over a heuristic.
-export function checkDrawing(data: DrawingExtractionResult, title?: Record<string, string>, marks?: Mark[]) {
+export function checkDrawing(data: DrawingExtractionResult, title?: Record<string, string>, marks?: Mark[], texts?: Mark[]) {
   const tb = data.title_block;
   const notes = new Set(data.review_notes);
   const number = canonical(tb.part_number);
@@ -18,9 +18,10 @@ export function checkDrawing(data: DrawingExtractionResult, title?: Record<strin
     tb.material = '';
   }
   const seen = new Set<string>();
-  for (const row of data.bom_items) {
+  for (const [i, row] of data.bom_items.entries()) {
     const seq = canonical(row.seq);
-    if (seq && seen.has(seq)) notes.add('明细序号 ' + row.seq + ' 重复，请按行核对原图引线。');
+    if (seq && seen.has(seq) && !sharedPortRow(data.bom_items, i, texts))
+      notes.add('明细序号 ' + row.seq + ' 重复，请按行核对原图引线。');
     seen.add(seq);
   }
   const dims = data.semantic_dimensions;

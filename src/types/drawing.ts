@@ -25,6 +25,8 @@ export interface TitleBlock {
   weight?: string;
   release_date?: string;
   drawing_type?: string;
+  design_stage?: string;
+  number_cell_text?: string;
   unit?: string;
   sheet_number?: string;
 }

@@ -34,7 +34,7 @@ interface ExtractionEditorProps {
   selectedId: string | null;
   onSelectId: (id: string | null) => void;
   onHoverId: (id: string | null) => void;
-  scrollRequest?: { section: InspectorSectionId; nonce: number; table?: { id: string; row?: number } } | null;
+  scrollRequest?: { section: InspectorSectionId; nonce: number; rowId?: string; table?: { id: string; row?: number } } | null;
 }
 
 function AutoTextArea({ className, ...props }: React.ComponentPropsWithoutRef<'textarea'>) {
@@ -126,13 +126,18 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
   const [addDimCategory, setAddDimCategory] = useState<DimensionCategory>('尺寸');
   const selectedDimension = useRef<HTMLDivElement>(null);
   const reviewTable = useRef<HTMLDivElement>(null);
-  const reviewRow = useRef<HTMLTableRowElement>(null);
+  const reviewRow = useRef<HTMLElement | null>(null);
+  const bindReviewRow = (el: HTMLElement | null) => { reviewRow.current = el; };
+  const reviewProps = (id: string) => scrollRequest?.rowId === id
+    ? { ref: bindReviewRow, 'data-review-selected': selectedId === id || undefined }
+    : {};
   const target = scrollRequest?.table;
 
   useEffect(() => {
     if (!scrollRequest) return;
-    if (scrollRequest.table && reviewTable.current) {
-      (reviewRow.current ?? reviewTable.current).scrollIntoView({ behavior: 'smooth', block: reviewRow.current ? 'center' : 'start', inline: 'nearest' });
+    const targetRow = reviewRow.current ?? reviewTable.current;
+    if (targetRow) {
+      targetRow.scrollIntoView({ behavior: 'smooth', block: reviewRow.current ? 'center' : 'start', inline: 'nearest' });
       return;
     }
     if (scrollRequest.section === 'dimensions' && selectedDimension.current) {
@@ -382,7 +387,7 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
       </div>
 
       {/* Unified Single-Page Inspector organized into 3 Categories */}
-      <div className="flex-1 overflow-y-auto">
+      <div className="flex-1 overflow-y-auto [&_[data-review-selected]]:bg-amber-200 [&_[data-review-selected]]:ring-1 [&_[data-review-selected]]:ring-inset [&_[data-review-selected]]:ring-amber-500">
         {/* ============================================================
             CATEGORY 1: 参数属性（键值对：标题栏 + 视图区语义标注）
            ============================================================ */}
@@ -413,6 +418,7 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
                   return (
                     <div
                       key={f.key}
+                      {...reviewProps(rowId)}
                       onClick={() => onSelectId(rowId)}
                       onMouseEnter={() => onHoverId(rowId)}
                       onMouseLeave={() => onHoverId(null)}
@@ -648,6 +654,7 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
                         return (
                           <tr
                             key={item.id}
+                            {...reviewProps(rowId)}
                             onClick={() => onSelectId(rowId)}
                             onMouseEnter={() => onHoverId(rowId)}
                             onMouseLeave={() => onHoverId(null)}
@@ -910,7 +917,7 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
                           <tbody className="divide-y divide-slate-100">
                             {tbl.rows.map((row, rIdx) => (
                               <tr key={rIdx}
-                                ref={target?.id === tbl.id && target.row === rIdx + 1 ? reviewRow : undefined}
+                                ref={target?.id === tbl.id && target.row === rIdx + 1 ? bindReviewRow : undefined}
                                 className={selectedId === tbl.id && target?.id === tbl.id && target.row === rIdx + 1
                                   ? 'bg-amber-200 ring-1 ring-inset ring-amber-500' : 'hover:bg-slate-50/60'}>
                                 {tbl.headers.map((_, cIdx) => (
@@ -1010,6 +1017,7 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
                     return (
                       <div
                         key={idx}
+                        {...reviewProps(rowId)}
                         onClick={() => onSelectId(rowId)}
                         onMouseEnter={() => onHoverId(rowId)}
                         onMouseLeave={() => onHoverId(null)}
@@ -1081,6 +1089,7 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
                     return (
                       <div
                         key={txt.id}
+                        {...reviewProps(txt.id)}
                         onClick={() => onSelectId(txt.id)}
                         onMouseEnter={() => onHoverId(txt.id)}
                         onMouseLeave={() => onHoverId(null)}

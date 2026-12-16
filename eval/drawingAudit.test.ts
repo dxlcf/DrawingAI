@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { auditDrawing, evaluateAudit } from '../server/drawingAudit.ts';
+import { designCells, designPanel } from '../server/designPanel.ts';
 import { measurementKey } from '../server/auditNumbers.ts';
-import { auditTableTarget } from '../src/lib/auditTarget.ts';
+import { auditRowId, auditTableTarget } from '../src/lib/auditTarget.ts';
 import { analyzeBaseline } from '../server/extraction.ts';
-import { mergeTitleDeclarations } from '../server/titleDeclarations.ts';
+import { mergeTitleDeclarations, refineTitleLayout } from '../server/titleDeclarations.ts';
 import type { PageGeometry } from '../src/lib/pageGeometry.ts';
 import { assemble } from '../server/agent.ts';
-import { drawingNumber, numberedBlock, designRows } from '../server/cadEvidence.ts';
+import { drawingNumber, fittingRows, numberedBlock, designRows, sharedPortRow, taggedPorts } from '../server/cadEvidence.ts';
 import type { CadPage } from '../server/dwg.ts';
 import { Progress } from '../server/progress.ts';
 import { createEmptyExtraction, type DrawingRecord, type LayoutRegion } from '../src/types/drawing.ts';
@@ -22,6 +23,29 @@ function sample() {
   data.title_block.part_number = 'DG-1';
   return data;
 }
+test('复核按字段和数据行定位，数量汇总和歧义不选行', () => {
+  const data = sample();
+  data.bom_items = ['a', 'b'].map(id => ({
+    id, seq: 'P', part_number: '', name: '', material: '', quantity: 1, unit_weight: '', notes: '',
+  }));
+  data.technical_requirements = ['打磨', '去毛刺'];
+  for (const message of ['图号栏与 CAD 原文不一致：EHA600*6', 'part_number字段为空', '图号未能与二次读图结果匹配。'])
+    assert.equal(auditRowId(data, 'title', message), 'title:part_number');
+  assert.equal(auditRowId(data, 'title', '图名和图号均为空'), undefined);
+  assert.equal(auditRowId(data, 'bom', '明细第 ２ 行序号重复：P'), 'bom:b');
+  assert.equal(auditRowId(data, 'bom', 'CAD 明细共 1 行，解析行数不一致。'), undefined);
+  assert.equal(auditRowId(data, 'bom', '第3行数量无效'), undefined);
+  assert.equal(auditRowId(data, 'tech', '第2条有误'), 'tech:1');
+  assert.equal(auditRowId(data, 'tech', '已提取 2 项，原图复读为 1 项。'), undefined);
+});
+
+test('封头图号支持单个和并列型号，不把任意尺寸当作图号', () => {
+  for (const number of ['EHA600*6', 'EHA1200*8/EHA1600*8', 'EHB426×8'])
+    assert.equal(drawingNumber(number), number);
+  assert.equal(drawingNumber('1200*8'), undefined);
+  assert.equal(drawingNumber('EHA600*6/客户A'), undefined);
+});
+
 const ok = { ok: true, issues: [] };
 test('合并的编号条款按内容计数，漏号、重复和实质差异仍复核', () => {
   const data = sample();
@@ -96,6 +120,232 @@ const cadPage: CadPage = {
 };
 const plan = { layout: [['标题栏', '图签', [810, 800, 970, 950]]], title: {}, notes: [], dims: [] };
 const noNumber = { ...report, identity: { part_name: '端盖', part_number: '' } };
+
+test('双语无损检测只合并明确的子表头，所有原始字段都保留', () => {
+  const row = ['焊接接头类别', 'A，B', '无损检测 N.D.E', 'EX. METHOD%', 'RT-20%', 'STD-CLASS', 'Ⅲ-AB'];
+  const result = designCells(row, 3);
+  assert.equal(result.length, 3);
+  assert.equal(result.join(' ').trim(), row.join(' '));
+  row[5] = '其他列';
+  assert.deepEqual(designCells(row, 3), row);
+});
+
+test('同一文字块内的多组设备用量不混入技术要求', () => {
+  const text = '示例罐3件/台，共5台。辅助罐2件/台，共2台。';
+  const data = assemble({ ...cadPage, texts: [{ text, x: 500, y: 650 }] },
+    { ...plan, notes: [['技术要求', [0], [645, 490, 670, 800]]] });
+  assert.deepEqual(data.technical_requirements, []);
+  assert.deepEqual(data.standalone_texts.map(t => [t.type, t.text]), [['用途', text]]);
+});
+
+test('拼版图框内固定栏名不作说明，报检只在 PDF 字符与分区一致时恢复', () => {
+  const layout = [...plan.layout, ['独立说明区', '会签', [400, 640, 700, 666]],
+    ['独立说明区', '报检', [5, 300, 80, 400]]];
+  const geometry: PageGeometry = { blocks: [], texts: [
+    { text: '会签', box: [500, 642, 520, 660] },
+    { text: '报', box: [8, 301, 35, 396] }, { text: '检', box: [42, 301, 78, 396] },
+  ] };
+  const data = assemble(cadPage, { ...plan, layout }, geometry);
+  assert.deepEqual(data.standalone_texts.map(t => t.text), ['报检']);
+  assert.ok(!data.layout_regions.some(r => r.label === '会签'));
+  geometry.texts[0].text = '会签人';
+  geometry.texts[2].text = '告';
+  const conflict = assemble(cadPage, { ...plan, layout }, geometry);
+  assert.ok(conflict.layout_regions.some(r => r.label === '会签'));
+  assert.equal(conflict.standalone_texts.length, 0);
+});
+
+test('并排设计参数与制造要求分别按列取值，跳过全斜杠模板并校验每一张表', () => {
+  const texts: CadPage['texts'] = [];
+  function line(y: number, ...cells: [number, string][]) {
+    for (const [x, text] of cells) texts.push({ x, y, text });
+  }
+  line(20, [200, '设计参数'], [420, '设计、制造与检验标准']);
+  ['容器类别', '设计压力 MPa', '工作温度 ℃', '介质', '全容积 m', '场地', '设计使用年限 年', '管口及支座方位']
+    .forEach((label, i) => line(40 + 20 * i, [110, label], [260, ['Ⅰ', '0.4', '50', '水', '5', 'Ⅱ', '10', '见图'][i]]));
+  line(40, [318, '试验标准']);
+  line(60, [420, '制作与检验要求']);
+  line(80, [340, '按图焊接。']);
+  line(100, [370, '焊接材料'], [430, '焊丝牌号'], [490, '焊条牌号']);
+  line(120, [180, '3'], [370, '碳钢'], [430, '甲'], [490, '乙']);
+  line(130, [370, '焊接接头种类'], [410, '检测率'], [450, '检测标准'], [490, '合格级别']);
+  line(140, [360, 'A'], [380, '筒体'], [410, '20%'], [450, '标准一'], [490, 'Ⅰ']);
+  line(150, [370, '/'], [410, '/'], [450, '/'], [490, '/']);
+  line(160, [320, '耐压'], [390, '液压试验压力 MPa'], [470, '1.0']);
+  line(180, [320, '试验'], [390, '气密性试验压力 MPa'], [470, '/']);
+  const cad = { ...cadPage, texts };
+  const data = assemble(cad, { ...plan, tables: [{ table_name: '设计数据表', rows: [['混列']] }] });
+  assert.deepEqual(data.other_tables.map(t => t.rows.length), [8,1,1,1,1,2]);
+  assert.deepEqual(data.other_tables[0].rows[4], ['全容积','5','m³']);
+  assert.equal(data.other_tables[4].rows[0][0], 'A 筒体');
+  const counted = { ...noNumber, counts: { ...report.counts, tables: [8,1,1,1,1,2] } };
+  assert.equal(evaluateAudit(data, cad, counted).status, 'passed');
+  counted.counts.tables[4] = 2;
+  assert.deepEqual(evaluateAudit(data, cad, counted).issues, [
+    { section: 'tables', message: '无损检测表已提取 1 行，原图复读为 2 行。' },
+  ]);
+  data.other_tables[0].rows[0][1] = '未知';
+  assert.ok(evaluateAudit(data, cad, counted).issues.some(i => i.message.includes('与 CAD 表头')));
+  line(60, [265, '额外数值']);
+  assert.equal(designPanel(texts), undefined);
+});
+
+test('管件号合并不减少名称与数量匹配的明细行数，不能跨过歧义单元格', () => {
+  const texts = ['管件号','图号或标准号','名称','数量','材料','重量','备注']
+    .map((text,i) => ({ x: 100 + i * 30, y: 200, text }));
+  texts.push({ x: 100, y: 171, text: 'A' }, { x: 150, y: 161, text: '接管' },
+    { x: 190, y: 161, text: '1' }, { x: 150, y: 181, text: '法兰' }, { x: 190, y: 181, text: '1' });
+  assert.deepEqual(fittingRows(texts)?.rows.map(m => m.text), ['接管','法兰']);
+  texts.push({ x: 160, y: 162, text: '无法归列' });
+  assert.equal(fittingRows(texts), undefined);
+});
+
+test('仅有已定位粗糙度说明和值时不报空技术区，真实条款仍复核', () => {
+  const texts = [{ x: 700, y: 90, text: '其余机加工面' }, { x: 780, y: 80, text: '12.5' }];
+  const cad = { ...cadPage, texts };
+  const data = assemble(cad, { ...plan, layout: [['技术要求区','表面粗糙度',[50,620,120,820]]],
+    notes: [['粗糙度',[0,1]]] });
+  assert.equal(evaluateAudit(data, cad, noNumber).status, 'passed');
+  data.semantic_dimensions[0].box_2d = [5,5,10,10];
+  assert.equal(evaluateAudit(data, cad, noNumber).status, 'needs_review');
+  data.semantic_dimensions[0].box_2d = [80,680,94,740];
+  texts.push({ x: 710, y: 105, text: '加工后去除所有毛刺' });
+  assert.equal(evaluateAudit(data, cad, noNumber).status, 'needs_review');
+});
+test('无栏名图签按主图名和原文定位，单位、客户文字与图号独立', () => {
+  const cad = { ...cadPage, title: { 图名: '端盖', 材料栏: '304-2B', 图号栏: '示例客户-分离器',
+    图纸类别: '装配图', 设计阶段: '施工图' } };
+  const geometry: PageGeometry = { blocks: [], texts: [
+    { text: '示例有限公司', box: [100, 300, 115, 410] },
+    { text: '示例有限公司', box: [821, 862, 840, 945] },
+    { text: '304-2B', box: [830, 813, 841, 854] },
+    { text: '端盖', box: [850, 866, 867, 911] },
+    { text: '示例客户-分离器', box: [934, 850, 955, 943] },
+  ] };
+  const data = assemble(cad, { ...plan, title: { equipment_name: cad.title.图号栏 } }, geometry);
+  assert.equal(data.title_block.part_number, '');
+  assert.equal(data.title_block.number_cell_text, cad.title.图号栏);
+  assert.equal(data.title_block.equipment_name, undefined);
+  assert.equal(data.title_block.unit, '示例有限公司');
+  assert.equal(data.title_block.drawing_type, '装配图');
+  assert.equal(data.title_block.design_stage, '施工图');
+  for (const [i, key] of (['unit', 'material', 'part_name', 'number_cell_text'] as const).entries())
+    assert.deepEqual(data.title_field_boxes?.[key], geometry.texts[i + 1].box);
+  assert.equal(evaluateAudit(data, cad, noNumber, geometry).status, 'passed');
+  assert.equal(evaluateAudit(data, cad, report, geometry).status, 'needs_review');
+  const ambiguous = assemble(cad, plan, { ...geometry, texts: [...geometry.texts, geometry.texts[4]] });
+  assert.equal(ambiguous.title_block.number_cell_text, undefined);
+  assert.equal(evaluateAudit(ambiguous, cad, noNumber).status, 'needs_review');
+});
+
+test('只有两行原文与跨行符号位置都吻合才接受共用管口序号', () => {
+  const items = ['接管 Ø32X3', '法兰 PL50'].map((name, i) => ({
+    id: String(i), name, seq: 'SV', material: '', quantity: 1, unit_weight: '', notes: '', part_number: '',
+  }));
+  const texts = [{ x: 510, y: 110, text: 'SV' }, { x: 594, y: 100, text: '接管 Φ32X3' },
+    { x: 595, y: 120, text: '法兰 PL50' }];
+  assert.ok(sharedPortRow(items, 1, texts));
+  assert.ok(sharedPortRow([...items].reverse(), 1, texts));
+  assert.ok(!sharedPortRow([...items, items[0]], 1, texts));
+  assert.ok(!sharedPortRow(items, 1, texts.slice(1)));
+  texts[0].y = 100;
+  assert.ok(!sharedPortRow(items, 1, texts));
+});
+
+test('技术要求排除标题和螺栓引线，焊接正文按列合并', () => {
+  const texts = ['其他技术要求：', '除图中注明外，焊接接头型式按标准', '接', '规定执行。', '配M12的螺栓']
+    .map((text, i) => ({ text, x: i === 2 ? 190 : 200, y: 110 + 8 * i }));
+  const data = assemble({ ...cadPage, texts }, { ...plan, notes: [['技术要求', [0,1,2,3,4]]] });
+  assert.deepEqual(data.technical_requirements, [texts[1].text + texts[3].text]);
+  assert.ok(data.semantic_dimensions.some(d => d.value === texts[4].text && d.category === '引线注释'));
+});
+
+test('铭牌上的独立商标按文字定位，左侧登记栏不用作明细栏', () => {
+  const data = sample();
+  data.layout_regions = [
+    { id: 'view', region_type: '视图区', label: '铭牌', box_2d: [50, 200, 450, 920] },
+    { id: 'side', region_type: '明细栏', label: '明细栏', box_2d: [0, 0, 1000, 110] },
+  ];
+  const geometry: PageGeometry = { blocks: [], texts: [
+    { text: '软盘号', box: [10, 10, 20, 70] }, { text: '底图登记号', box: [910, 10, 940, 90] },
+    { text: '示 例', box: [110, 230, 130, 290] }, { text: 'R', box: [112, 320, 124, 326] },
+    { text: '中国驰名商标', box: [135, 229, 146, 290] },
+  ] };
+  refineTitleLayout(data, geometry);
+  refineTitleLayout(data, geometry);
+  assert.deepEqual(data.layout_regions.map(r => r.region_type), ['视图区', '标题栏', '企业徽标']);
+  assert.deepEqual(data.layout_regions[2].box_2d, [101, 220, 155, 335]);
+});
+
+test('标题栏内更改记录不作为 BOM，出现明细列或脱离图签时仍保留', () => {
+  const title: LayoutRegion = { id: 'main', region_type: '标题栏', label: '图签', box_2d: [800, 200, 990, 990] };
+  const list: LayoutRegion = { id: 'nested', region_type: '明细栏', label: '明细栏', box_2d: [800, 200, 990, 550] };
+  const data = sample();
+  const geometry: PageGeometry = { blocks: [], texts: ['标记', '处数', '更改文件号'].map((text, i) =>
+    ({ text, box: [860, 220 + i * 60, 875, 270 + i * 60] })) };
+  data.layout_regions = [title, list];
+  refineTitleLayout(data, geometry);
+  assert.deepEqual(data.layout_regions, [title]);
+  data.layout_regions = [list];
+  refineTitleLayout(data, geometry);
+  assert.deepEqual(data.layout_regions, [list]);
+  data.layout_regions = [title, list];
+  geometry.texts.push({ text: '数量', box: [900, 220, 920, 250] });
+  refineTitleLayout(data, geometry);
+  assert.deepEqual(data.layout_regions, [title, list]);
+});
+
+test('已有主图签时，侧边会签和登记栏不重复作为标题栏裁图', () => {
+  const side = ['会签', '描图', '软盘号', '底图登记号'].map((label, i) =>
+    ['标题栏', label, [10 + 40 * i, 0, 40 + 40 * i, 110]]);
+  const layout = [...plan.layout, ...side, ['明细栏', '描图、描校、登记号栏', [800, 0, 960, 120]],
+    ['明细栏', '软盘号、CAD栏', [10, 0, 80, 120]], ['标题栏', '副图签', [500, 20, 610, 150]]];
+  const data = assemble(cadPage, { ...plan, layout });
+  assert.deepEqual(data.layout_regions.map(r => r.label), ['图签', '副图签']);
+});
+
+test('管口块属性必须与八列表头和同行坐标一致', () => {
+  const tags = ['NO', 'PARTNO', 'PARTNAME', 'NUM', 'MATERIAL', 'ONE', 'ALL', 'NOTICE'];
+  const texts = ['A', 'B'].flatMap((block, i) => tags.map((tag, j) => ({
+    block, tag, text: block + j, x: 500 + j * 40, y: 610 + 12 * i,
+  })));
+  const geometry: PageGeometry = { blocks: [], texts: [
+    { text: '符号公称直径公称压力连接标准法兰型式连接面型式用途或名称设备中心线至法兰密封面距离', box: [592, 488, 602, 794] },
+  ] };
+  assert.equal(taggedPorts(texts, geometry)?.rows[1][2], 'B2');
+  const cad = { ...cadPage, texts };
+  const data = assemble(cad, plan, geometry);
+  const counted = { ...noNumber, counts: { ...report.counts, tables: [2] } };
+  assert.equal(evaluateAudit(data, cad, counted, geometry).status, 'passed');
+  data.other_tables[0].rows[0][2] = '错误值';
+  assert.ok(evaluateAudit(data, cad, counted, geometry).issues.some(i => i.message.includes('管口表与 CAD')));
+  assert.equal(taggedPorts(texts.slice(1), geometry), undefined);
+  assert.equal(taggedPorts(texts, { ...geometry, texts: [] }), undefined);
+  texts[0].y += 30;
+  assert.equal(taggedPorts(texts, geometry), undefined);
+});
+
+test('多行用途按句复读仅在每句完整且 CAD 唯一匹配时接受', () => {
+  const text = '甲设备用 1套/台 共1台\n乙设备用 1套/台 共2台';
+  const cad = { ...cadPage, texts: [{ text, x: 410, y: 210 }] };
+  const data = assemble(cad, { ...plan, notes: [['用途', [0]]] });
+  const counted = { ...noNumber, counts: { ...report.counts, standalone: 2 } };
+  assert.equal(evaluateAudit(data, cad, counted).status, 'passed');
+  assert.equal(evaluateAudit(data, { ...cad, texts: [] }, counted).status, 'needs_review');
+  const conflict = { ...counted, standalone: { ok: false, issues: ['设备名称错误'] } };
+  assert.equal(evaluateAudit(data, cad, conflict).status, 'needs_review');
+});
+
+test('设计数据表补标准表头，超出列数的非空文字不能丢失', () => {
+  const rows = [['工作温度', '20', '℃']];
+  const data = assemble(cadPage, { ...plan, tables: [
+    { table_name: '设计数据表', rows },
+    { table_name: '技术特性表', headers: ['项目', '数值', '单位'], rows: [[...rows[0], ''], [...rows[0], '待核']] },
+  ] });
+  assert.deepEqual(data.other_tables[0].headers, ['项目', '数值', '单位']);
+  assert.deepEqual(data.other_tables[1].rows, [rows[0], [...rows[0], '待核']]);
+});
+
 test('客户项目与图纸类别不作图号和材料，未分类和相互矛盾的编号仍需复核', () => {
   const data = assemble(cadPage, plan);
   assert.equal(evaluateAudit(data, cadPage, noNumber).status, 'passed');

@@ -11,12 +11,28 @@ import { auditDrawing, evaluateAudit } from '../server/drawingAudit.ts';
 import { Progress } from '../server/progress.ts';
 import { prepareDrawing } from '../server/prepare.ts';
 import { projectContent } from '../server/search/projection.ts';
-import type { Box2D, DrawingRecord } from '../src/types/drawing.ts';
-import { applyPdfBom, pdfBomEvidence } from '../server/pdfBom.ts';
+import type { Box2D, DrawingRecord, LayoutRegion } from '../src/types/drawing.ts';
+import { applyPdfBom, pdfBomEvidence, separatePartsList } from '../server/pdfBom.ts';
 import type { StepEvent } from '../src/lib/progress.ts';
 
 const model = { modelName: 'test', baseUrl: 'https://192.0.2.1/v1', apiKey: 'test-only' };
 const geometry = { blocks: [], texts: [] };
+test('管件表旁的图签按底部表头与连续序号拆出零件表，缺行时不裁', () => {
+  const regions: LayoutRegion[] = [
+    { id: 'title', label: '图签', region_type: '标题栏', box_2d: [700, 700, 970, 980] },
+  ];
+  const pdf = { blocks: [], texts: ['序', '号', '代号', '名称', '数量', '材料'].map((text, i) =>
+    ({ text, box: [755, 710 + 12 * i, 767, 720 + 12 * i] as Box2D })) };
+  const marks = [{ x: 210, y: 710, text: '管件号' }, { x: 716, y: 740, text: '1' },
+    { x: 716, y: 725, text: '3' }];
+  separatePartsList(regions, pdf, marks);
+  assert.equal(regions.length, 1);
+  marks[2].text = '2';
+  separatePartsList(regions, pdf, marks);
+  assert.deepEqual(regions[0].box_2d, [767, 700, 970, 980]);
+  assert.deepEqual(regions[1].box_2d, [719, 700, 767, 980]);
+});
+
 const page = createCanvas(1000, 600);
 const ctx = page.getContext('2d');
 ctx.fillStyle = 'white';

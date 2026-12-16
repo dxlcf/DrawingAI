@@ -11,7 +11,7 @@ import { findEnclosingRegion } from '../lib/alignDrawing';
 import { isLogoField, isLogoRegion } from '../lib/titleFields';
 import { validBox as isValidBox } from '../lib/pageGeometry';
 import { useDrawingPage } from '../lib/useDrawingPage';
-import { auditTableTarget } from '../lib/auditTarget';
+import { auditRowId, auditTableTarget } from '../lib/auditTarget';
 import type { ParsingSession } from '../lib/useParsing';
 import { TraceButton, PreparingDrawing } from './ParseProgress';
 import { ParsingChat } from './ParsingChat';
@@ -208,6 +208,7 @@ export function DrawingParsingView({ drawings, session, onManage, settings, onOp
   const [scrollRequest, setScrollRequest] = useState<{
     section: InspectorSectionId;
     table?: ReturnType<typeof auditTableTarget>;
+    rowId?: string;
     nonce: number;
   } | null>(null);
 
@@ -539,9 +540,10 @@ export function DrawingParsingView({ drawings, session, onManage, settings, onOp
                           const table = auditTableTarget(activeRecord.extraction.other_tables, message);
                           setSelectedId(table?.id ?? null);
                           setScrollRequest({ section, table, nonce: Date.now() });
-                        } else if (section !== 'audit') {
-                          setSelectedId(section === 'tech' && activeRecord?.extraction.technical_requirements.length === 1 ? 'tech:0' : null);
-                          requestScrollTo(section);
+                        } else if (section !== 'audit' && activeRecord) {
+                          const rowId = auditRowId(activeRecord.extraction, section, message);
+                          setSelectedId(rowId ?? null);
+                          setScrollRequest({ section, rowId, nonce: Date.now() });
                         }
                       }}>
                       <span className="font-medium text-amber-800">{auditLabels[section]} · </span>{message}

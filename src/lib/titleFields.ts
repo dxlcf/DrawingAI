@@ -2,6 +2,7 @@ import type { LayoutRegion, TitleBlock } from '../types/drawing.ts';
 
 export const titleLabels: Record<keyof TitleBlock, string> = {
   part_number: '图号',
+  number_cell_text: '图号栏原文',
   part_name: '图名',
   material: '材料',
   version: '版次',
@@ -16,6 +17,7 @@ export const titleLabels: Record<keyof TitleBlock, string> = {
   weight: '重量',
   release_date: '发布日期',
   drawing_type: '图纸类别',
+  design_stage: '设计阶段',
   unit: '单位',
   sheet_number: '页次',
 };

@@ -1,10 +1,36 @@
 import { containsCenter, validBox, type PageGeometry, type TextAnchor } from '../src/lib/pageGeometry.ts';
 import type { Box2D, LayoutRegion } from '../src/types/drawing.ts';
+import type { Mark } from './dwg.ts';
 
 const x = ({ box }: TextAnchor) => (box[1] + box[3]) / 2;
 const y = ({ box }: TextAnchor) => (box[0] + box[2]) / 2;
 const compact = (value: unknown) => String(value ?? '').replace(/\s/g, '');
 export type PdfBomRows = Map<string, { part: string; name: string; quantity: number }>;
+
+// 管件表旁的主明细可能被框进图签。底部表头可拆成单字，按横坐标拼接再核对连续序号。
+export function separatePartsList(regions: LayoutRegion[], geometry: PageGeometry, texts: Mark[]) {
+  if (!texts.some(t => compact(t.text) === '管件号')) return;
+  const titles = regions.filter(r => r.region_type === '标题栏');
+  for (const title of titles) {
+    const [top, left, bottom, right] = title.box_2d;
+    const inside = geometry.texts.filter(t => containsCenter([top - 100, left, bottom, right], t.box));
+    const starts = inside.filter(t => /^序号?$/.test(compact(t.text)));
+    if (starts.length !== 1) continue;
+    const start = starts[0], height = start.box[2] - start.box[0];
+    const band = inside.filter(t => Math.abs(y(t) - y(start)) < height / 2).sort((a, b) => x(a) - x(b));
+    if (!/^序号代号名称数量材料/.test(band.map(t => compact(t.text)).join(''))) continue;
+    const header = start.box[2];
+    if (header >= bottom || regions.some(r => r.region_type === '明细栏' && containsCenter(r.box_2d, start.box))) continue;
+    const numbers = texts.filter(t => Math.abs(t.x - x(start)) < height * 0.7 &&
+      t.y >= top - 100 && t.y < start.box[0] && /^[1-9]\d*$/.test(t.text)).sort((a, b) => b.y - a.y);
+    if (numbers.length < 2 || numbers.some((t, i) => Number(t.text) !== i + 1 ||
+        (i ? numbers[i - 1].y : y(start)) - t.y > height * 2)) continue;
+    regions.push({ id: 'lay-main-parts', label: '零件明细表', region_type: '明细栏',
+      box_2d: [Math.max(0, numbers.at(-1)!.y - height / 2), left, header, right] });
+    title.box_2d = [Math.max(top, header), left, bottom, right];
+    return;
+  }
+}
 
 // A bottom header separates the parts list from the title in a shared grid.
 // The grid's left edge may belong to the logo, well outside the parts list.

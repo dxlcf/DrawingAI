@@ -3,15 +3,15 @@ import { createEmptyExtraction, type DrawingExtractionResult, type LayoutRegionT
 import { isLogoLabel, isLogoRegion, titleKeys } from '../src/lib/titleFields.ts';
 import { normalizeBox2d, type RenderCrops } from './regionCrop.ts';
 import { recognizeTables, type TableRead } from './tableRecognition.ts';
-import { pdfBomEvidence } from './pdfBom.ts';
-import { drawingNumber } from './cadEvidence.ts';
+import { pdfBomEvidence, separatePartsList } from './pdfBom.ts';
+import { category, drawingNumber } from './cadEvidence.ts';
 import type { CadPage } from './dwg.ts';
 import { resultSummary } from '../src/lib/progress.ts';
 import { Progress } from './progress.ts';
 import { bomQuantity, engineeringText, numericField } from '../src/lib/engineeringNumbers.ts';
 import { dimensionText } from './dimensionText.ts';
 import { checkDrawing } from './drawingChecks.ts';
-import { declarationRules, mergeTitleDeclarations, removeTableCopies } from './titleDeclarations.ts';
+import { declarationRules, locateCadTitle, mergeTitleDeclarations, refineTitleLayout, removeTableCopies } from './titleDeclarations.ts';
 import { imageGeometry } from './prepare.ts';
 import { alignDrawing } from '../src/lib/alignDrawing.ts';
 import { type PageGeometry, validBox } from '../src/lib/pageGeometry.ts';
@@ -295,15 +295,17 @@ export function finalizeDrawing(data: DrawingExtractionResult, geometry?: PageGe
   if (cad) {
     const raw = cad.title;
     if (raw.图名) title.part_name = raw.图名;
+    if (raw.图纸类别 && category(raw.图纸类别)) title.drawing_type = raw.图纸类别;
     if (raw.图号栏) title.part_number = drawingNumber(raw.图号栏) ?? '';
     if (raw.比例) title.scale = raw.比例;
     if (raw.材料栏) title.material = raw.材料栏;
     if (cad.sheet) title.sheet_size = cad.sheet;
   }
-  checkDrawing(data, cad?.title, cad?.dimensions);
+  checkDrawing(data, cad?.title, cad?.dimensions, cad?.texts);
   if (read && data.title_field_boxes) for (const key of titleKeys) {
     if (read.title_block[key] && read.title_block[key] !== title[key]) delete data.title_field_boxes[key];
   }
+  if (cad) locateCadTitle(data, cad, geometry);
   mergeTitleDeclarations(data, geometry);
   if (read) removeTableCopies(data, read, geometry, cad);
   return data;
@@ -317,6 +319,8 @@ export async function finishExtraction(
     if (region.region_type === '工程附表' && /^(明细栏|零件明细表|零件清单|BOM)$/i.test(region.label.trim()))
       region.region_type = '明细栏';
   }
+  if (input.geometry) refineTitleLayout(data, input.geometry);
+  if (input.geometry && cad && !cad.bom.length) separatePartsList(data.layout_regions, input.geometry, cad.texts);
   const evidence = !cad && input.geometry ? pdfBomEvidence(data.layout_regions, input.geometry) : undefined;
   if (evidence) evidence.list.box_2d = evidence.box;
   if (!cad && progress.streaming) progress.emit({ type: 'layout', regions: data.layout_regions });
