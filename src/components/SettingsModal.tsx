@@ -15,7 +15,7 @@ interface SettingsModalProps {
   onConcurrencyChange: (value: number) => Promise<void>;
 }
 
-type Model = { id: string; capability: 'image' | 'likely' | 'unknown' };
+type Model = { id: string; capability: 'image' | 'pending' | 'testing' | 'failed'; reason?: string };
 const field =
   'w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm shadow-xs outline-none focus:border-blue-500 focus:ring-3 focus:ring-blue-100';
 const button =
@@ -89,9 +89,9 @@ const SettingsForm: React.FC<SettingsModalProps> = ({
   const [busy, setBusy] = useState('');
   const [notice, setNotice] = useState({ ok: true, message: '' });
   const [filter, setFilter] = useState('');
-  const [includeUnknown, setIncludeUnknown] = useState(false);
-  const candidates = models.filter((m) => m.capability !== 'unknown');
-  const shown = (includeUnknown ? models : candidates).filter((m) =>
+  const [visionOnly, setVisionOnly] = useState(false);
+  const candidates = models.filter((m) => m.capability === 'image');
+  const shown = (visionOnly && candidates.length ? candidates : models).filter((m) =>
     m.id.toLowerCase().includes(filter.trim().toLowerCase()),
   );
   function reset() {
@@ -99,34 +99,71 @@ const SettingsForm: React.FC<SettingsModalProps> = ({
     setModels([]);
     setFilter('');
   }
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => () => active.current?.abort(), []);
+  const completed = models.filter(m => m.capability === 'image' || m.capability === 'failed').length;
+
   async function request(action: 'models' | 'test-provider') {
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    const { signal } = controller;
     setBusy(action);
     resetNotice();
-    try {
-      const res = await fetch('/api/ai/' + action, {
+    async function post(path: string, id: string) {
+      const res = await fetch('/api/ai/' + path, {
         method: 'POST',
+        signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          llmConfig: {
-            provider,
-            baseUrl: baseUrl.trim(),
-            apiKey: apiKey.trim(),
-            modelName: modelName.trim(),
-          },
+          llmConfig: { provider, baseUrl: baseUrl.trim(), apiKey: apiKey.trim(), modelName: id },
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || '请求失败');
-      if (action === 'models') {
-        setModels(data.models);
-        setIncludeUnknown(!data.models.some((m: Model) => m.capability !== 'unknown'));
-        setFilter('');
-        if (!data.models.length)
-          setNotice({ ok: false, message: '没有找到可选模型，请手动填写模型 ID。' });
-      } else setNotice({ ok: true, message: '测试图片识别正确 · ' + data.latencyMs + ' ms' });
+      if (!res.ok || data.ok === false) {
+        const reason = res.status === 429 ? '请求限流' :
+          [408, 504].includes(res.status) || /timeout|timed out|超时/i.test(data.error) ? '请求超时' :
+          data.error?.includes('未正确识别') ? '识别未通过' : '连接失败';
+        throw Object.assign(new Error(data.error || '请求失败'), { reason });
+      }
+      return data;
+    }
+    function update(id: string, capability: Model['capability'], reason?: string) {
+      setModels(rows => rows.map(m => m.id === id ? { id, capability, reason } : m));
+    }
+    async function test(id: string) {
+      update(id, 'testing');
+      try {
+        const data = await post('test-provider', id);
+        if (data.ok !== true) throw new Error('未收到测试结果');
+        update(id, 'image');
+        if (action === 'test-provider')
+          setNotice({ ok: true, message: '连接成功，示例图片识别正确 · ' + data.latencyMs + ' ms' });
+      } catch (error) {
+        if (signal.aborted) return;
+        update(id, 'failed', error instanceof Error && 'reason' in error ? String(error.reason) : '连接失败');
+        if (action === 'test-provider') throw error;
+      }
+    }
+    try {
+      if (action === 'test-provider') return await test(modelName.trim());
+      reset();
+      setVisionOnly(false);
+      const data = await post('models', modelName.trim());
+      const ids = data.models.map((m: Model) => m.id) as string[];
+      if (!ids.length) throw new Error('没有找到可选模型，请手动填写模型 ID。');
+      setModels(ids.map(id => ({ id, capability: 'pending' })));
+      let next = 0;
+      async function worker() {
+        while (!signal.aborted && next < ids.length) await test(ids[next++]);
+      }
+      await Promise.all(Array.from({ length: Math.min(3, ids.length) }, worker));
+      setModels(rows => [...rows].sort((a, b) => Number(b.capability === 'image') - Number(a.capability === 'image')));
     } catch (error) {
-      setNotice({ ok: false, message: error instanceof Error ? error.message : '无法连接服务' });
+      if (!signal.aborted)
+        setNotice({ ok: false, message: error instanceof Error ? error.message : '无法连接服务' });
     } finally {
+      active.current = null;
       setBusy('');
     }
   }
@@ -263,9 +300,10 @@ const SettingsForm: React.FC<SettingsModalProps> = ({
                       ) : (
                         <Radar size={16} />
                       )}
-                      发现模型
+                      {busy === 'models' ? (models.length ? `测试中 ${completed}/${models.length}` : '获取中…') : '发现模型'}
                     </button>
                   </div>
+                  <p className="text-xs text-slate-500">每次发现都会逐个发送文字和示例图片，可能产生多次调用费用。</p>
                   <input
                     id="model-id"
                     className={field}
@@ -279,16 +317,16 @@ const SettingsForm: React.FC<SettingsModalProps> = ({
                 </div>
                 {!!models.length && (
                   <div className="rounded-lg border border-slate-200 overflow-hidden">
-                    <div className="flex items-center justify-between p-2.5 text-xs">
-                      <span>{candidates.length} 个视觉候选</span>
-                      {models.length > candidates.length && (
+                    <div className="flex flex-wrap gap-2 items-center justify-between p-2.5 text-xs">
+                      <span>共 {models.length} 个模型 · {candidates.length} 个通过图文测试</span>
+                      {candidates.length > 0 && (
                         <label className="flex items-center gap-1">
                           <input
                             type="checkbox"
-                            checked={includeUnknown}
-                            onChange={(e) => setIncludeUnknown(e.target.checked)}
+                            checked={visionOnly}
+                            onChange={(e) => setVisionOnly(e.target.checked)}
                           />
-                          包含能力未知的模型 ({models.length - candidates.length})
+                          仅看视觉模型
                         </label>
                       )}
                     </div>
@@ -311,19 +349,16 @@ const SettingsForm: React.FC<SettingsModalProps> = ({
                         >
                           <span className="flex-1 break-all">{m.id}</span>
                           {m.id === modelName && <Check size={15} className="text-blue-600" />}
-                          <span
-                            className={
-                              m.capability === 'image'
-                                ? 'text-xs text-teal-700'
-                                : 'text-xs text-slate-500'
-                            }
-                          >
-                            {
-                              { image: '支持图片', likely: '疑似视觉 · 待验证', unknown: '能力未知' }[
-                                m.capability
-                              ]
-                            }
-                          </span>
+                          {m.capability !== 'image' && (
+                            <span className="shrink-0 text-xs text-slate-500">
+                              {m.capability === 'pending' ? '等待测试' : m.capability === 'testing' ? '测试中…' : m.reason}
+                            </span>
+                          )}
+                          {m.capability === 'image' && (
+                            <span className="inline-flex shrink-0 items-center gap-1 text-xs text-teal-700">
+                              <Eye size={15} aria-hidden="true" /> 视觉
+                            </span>
+                          )}
                         </button>
                       ))}
                       {!shown.length && <p className="p-3">没有匹配的模型</p>}
@@ -332,9 +367,9 @@ const SettingsForm: React.FC<SettingsModalProps> = ({
                 )}
                 <div className="flex flex-wrap items-center gap-3">
                   <button className={button} onClick={() => request('test-provider')}>
-                    {busy === 'test-provider' ? '测试中…' : '测试视觉能力'}
+                    {busy === 'test-provider' ? '测试中…' : '测试连接'}
                   </button>
-                  <span className="text-xs text-slate-500">发送一张测试图，可能产生费用。</span>
+                  <span className="text-xs text-slate-500">发送文字和示例图片，可能产生费用。</span>
                 </div>
               </fieldset>
               <p role="status" className={notice.ok ? 'text-teal-700' : 'text-red-600'}>

@@ -13,6 +13,10 @@ Invoke-RestMethod "$api/projects" -Headers $headers
 
 CAD 就绪时返回 `ok: true`。新库的项目列表含 `id` 为 `default` 的默认项目。图纸、项目、共享解析队列与检索接口均需上面的请求头。它用于标识共享库，不能代替身份验证。
 
+## 模型发现与连接测试
+
+两个接口都接收 `{ llmConfig: { baseUrl, apiKey, modelName } }`。调用 `POST /api/ai/models` 只获取候选列表，返回 `models` 数组，包含 `id` 和尚未实测的 `capability: "unknown"`。设置页对每个候选调用 `POST /api/ai/test-provider`，发送文字和合成图片，可能计费。测试通过返回 `ok: true`、`model` 和 `latencyMs`，色带顺序不匹配返回 HTTP 422。
+
 ## CAD 转换
 
 | 请求 | 返回 |

@@ -185,23 +185,19 @@ test('本地 30 份样本哈希、独立性、分组和参考答案自评', { sk
 
 import { discoverModels, testVision, visionModels } from '../server/discovery.ts';
 
-test('模型发现优先使用输入能力，去重并区分名称推测和未知别名', () => {
+import { createCanvas, loadImage } from '@napi-rs/canvas';
+
+test('发现时保留所有对话候选，去重并排除嵌入和重排，不凭名称或声明判定通过', () => {
   assert.deepEqual(visionModels([
-    { id: 'vision-text', input_modalities: ['text'] },
-    { id: 'qwen-vl' }, 'alias', 'embed-embedding',
-    { id: 'custom', architecture: { input_modalities: ['image', 'text'] } },
-    'custom', null, {},
-  ]), [
-    { id: 'custom', capability: 'image' },
-    { id: 'qwen-vl', capability: 'likely' },
-    { id: 'alias', capability: 'unknown' },
-  ]);
+    {id:'alias', input_modalities:['text']}, 'alias', 'qwen4-35b-a3b',
+    {id:'custom', supports_vision:true}, 'vl-embedding', 'rerank', null,
+  ]), ['alias','qwen4-35b-a3b','custom'].map(id => ({id, capability:'unknown'})));
 });
 
 test('模型发现和图片测试使用同一接口配置，鉴权失败不回显密钥', async (t) => {
   const config = { baseUrl: 'https://8.8.8.8/v1/chat/completions/', apiKey: 'dummy', modelName: 'custom' };
   let authorized = false;
-  let color = 'blue';
+  let correct = false;
   t.mock.method(globalThis, 'fetch', async (url: URL | string, options: RequestInit) => {
     assert.equal(new Headers(options.headers).get('Authorization'), 'Bearer dummy');
     assert.equal(options.redirect, 'error');
@@ -212,13 +208,27 @@ test('模型发现和图片测试使用同一接口配置，鉴权失败不回�
     assert.equal(String(url),'https://8.8.8.8/v1/chat/completions');
     const body = JSON.parse(String(options.body));
     assert.equal(body.model,'custom');
+    assert.equal(body.messages[0].content[0].type,'text');
+    assert.match(body.messages[0].content[0].text,/color/);
+    assert.equal(body.messages[0].content[1].type,'image_url');
     assert.match(body.messages[0].content[1].image_url.url,/^data:image\/png;base64,/);
-    return Response.json({choices:[{message:{content: color}}]});
+    const img = await loadImage(Buffer.from(body.messages[0].content[1].image_url.url.split(',')[1], 'base64'));
+    const ctx = createCanvas(img.width,img.height).getContext('2d');
+    ctx.drawImage(img,0,0);
+    const names = new Map(Object.entries({
+      '255,0,0':'red','0,0,255':'blue','0,128,0':'green',
+      '255,255,0':'yellow','0,0,0':'black','255,255,255':'white',
+    }));
+    const colors = [64,192,320].map(x => names.get(ctx.getImageData(x,96,1,1).data.slice(0,3).join(',')));
+    assert.equal(new Set(colors).size,3);
+    assert.ok(colors.every(Boolean));
+    const content = correct ? colors.join(', ') : colors.reverse().join(' ');
+    return Response.json({choices:[{message:{content}}]});
   });
   await assert.rejects(discoverModels(config), (err: Error) => err.message.includes('401') && !err.message.includes('dummy'));
   authorized = true;
-  assert.equal((await discoverModels(config))[0].id,'custom');
+  assert.deepEqual(await discoverModels(config), [{id:'custom', capability:'unknown'}]);
   await assert.rejects(testVision(config), /未正确识别/);
-  color = 'Red.';
+  correct = true;
   await testVision(config);
 });

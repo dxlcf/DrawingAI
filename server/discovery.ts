@@ -1,38 +1,16 @@
+import { randomInt } from 'node:crypto';
+import { createCanvas } from '@napi-rs/canvas';
 import { callOpenAiCompatibleChat, ModelError, validateExternalApiUrl } from './model.ts';
 
 export function visionModels(rows: unknown[]) {
-  const found = new Map<string, number>();
+  const ids = new Set<string>();
   for (const row of rows) {
-    const m = typeof row === 'string' ? { id: row } : (row as Record<string, any>);
-    const id = typeof m?.id === 'string' ? m.id.trim() : '';
-    if (!id) continue;
-    const inputs =
-      m.architecture?.input_modalities ??
-      m.input_modalities ??
-      m.modalities?.input ??
-      m.capabilities?.input_modalities ??
-      m.architecture?.modality?.split?.('->')[0]?.split('+');
-    const vision = m.capabilities?.vision ?? m.supports_vision;
-    const explicit =
-      Array.isArray(inputs) && inputs.length
-        ? inputs.some((x) => /^(image|images|vision|image_url)$/i.test(x))
-        : typeof vision === 'boolean'
-          ? vision
-          : undefined;
-    if (explicit === false || /embedding|rerank|tts|whisper|dall-e|gpt-image|moderation/i.test(id))
-      continue;
-    const score = explicit
-      ? 2
-      : /vision|[-_.]vl(m)?\b|multimodal|gpt-4(o|\.1)|gpt-5|claude-([345]|sonnet|opus|haiku)|gemini|pixtral|internvl|llava|omni/i.test(
-            id,
-          )
-        ? 1
-        : 0;
-    found.set(id, Math.max(found.get(id) ?? 0, score));
+    const value = typeof row === 'object' && row && 'id' in row ? row.id : row;
+    const id = typeof value === 'string' ? value.trim() : '';
+    if (id && !/embedding|rerank|tts|whisper|dall-e|gpt-image|moderation/i.test(id))
+      ids.add(id);
   }
-  return [...found]
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .map(([id, score]) => ({ id, capability: ['unknown', 'likely', 'image'][score] }));
+  return [...ids].map(id => ({ id, capability: 'unknown' as const }));
 }
 
 export async function discoverModels(config: { baseUrl: string; apiKey: string }) {
@@ -57,28 +35,29 @@ export async function discoverModels(config: { baseUrl: string; apiKey: string }
   return visionModels(rows);
 }
 
-// A small, solid red PNG. No user drawing is sent during the test.
 export async function testVision(resolved: { baseUrl: string; apiKey: string; modelName: string }) {
-  const reply = await callOpenAiCompatibleChat({
-    baseUrl: resolved.baseUrl,
-    apiKey: resolved.apiKey,
-    modelName: resolved.modelName,
-    messages: [
-      {
-        role: 'user',
-        content: [
-          { type: 'text', text: 'What is the solid color of this image? Reply with one English word.' },
-          {
-            type: 'image_url',
-            image_url: {
-              url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAIAAABMXPacAAABWklEQVR4nO3OQQ0AMBAEofVv+iqDxzRBALvtg/wgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwgzg/i/CDOD+L8IM4P4vwg7gEgaMOyrMtNTwAAAABJRU5ErkJggg==',
-            },
-          },
-        ],
-      },
-    ],
-    maxTokens: 64,
+  const palette = ['red', 'blue', 'green', 'yellow', 'black', 'white'];
+  const canvas = createCanvas(384, 192);
+  const ctx = canvas.getContext('2d');
+  const colors = Array.from({ length: 3 }, (_, i) => {
+    const [color] = palette.splice(randomInt(palette.length), 1);
+    ctx.fillStyle = color;
+    ctx.fillRect(i * 128, 0, 128, 192);
+    return color;
   });
-  if (!/^(red|红色?)[.!。!！]?$/i.test(reply.trim()))
-    throw new ModelError(422, '模型未正确识别测试图片，请检查视觉能力。');
+  const reply = await callOpenAiCompatibleChat({
+    ...resolved,
+    signal: AbortSignal.timeout(45000),
+    messages: [{
+      role: 'user',
+      content: [
+        { type: 'text', text: 'What are the colors of the three vertical stripes from left to right? Reply with only three English color names separated by spaces.' },
+        { type: 'image_url', image_url: { url: canvas.toDataURL('image/png') } },
+      ],
+    }],
+    maxTokens: 512,
+  });
+  const answer = reply.toLowerCase().match(/[a-z]+/g)?.join(' ');
+  if (answer !== colors.join(' '))
+    throw new ModelError(422, '模型未正确识别示例图片中的色带顺序。');
 }
