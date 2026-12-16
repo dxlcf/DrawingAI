@@ -27,6 +27,28 @@ export type InspectorSectionId =
   | 'standalone'
   | 'flags';
 
+export type InspectorTabId = 'attributes' | 'tables' | 'texts';
+
+function sectionToTab(section: InspectorSectionId): InspectorTabId {
+  if (section === 'bom' || section === 'tables') return 'tables';
+  if (section === 'tech' || section === 'standalone' || section === 'flags') return 'texts';
+  return 'attributes';
+}
+
+function selectedIdToTab(
+  selectedId: string | null,
+  extraction: DrawingExtractionResult
+): InspectorTabId | null {
+  if (!selectedId) return null;
+  if (selectedId.startsWith('title:')) return 'attributes';
+  if (selectedId.startsWith('bom:')) return 'tables';
+  if (selectedId.startsWith('tech:')) return 'texts';
+  if (extraction.semantic_dimensions.some((d) => d.id === selectedId)) return 'attributes';
+  if (extraction.other_tables.some((t) => t.id === selectedId)) return 'tables';
+  if (extraction.standalone_texts.some((t) => t.id === selectedId)) return 'texts';
+  return null;
+}
+
 interface ExtractionEditorProps {
   extraction: DrawingExtractionResult;
   reviewIssues?: DrawingAudit['issues'];
@@ -118,6 +140,7 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
     flags: null,
   });
 
+  const [activeTab, setActiveTab] = useState<InspectorTabId>('attributes');
   const [newTagInputs, setNewTagInputs] = useState({
     drawing_category: '',
     material_tags: '',
@@ -127,6 +150,8 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
   const selectedDimension = useRef<HTMLDivElement>(null);
   const reviewTable = useRef<HTMLDivElement>(null);
   const reviewRow = useRef<HTMLElement | null>(null);
+  const lastScrollNonce = useRef<number | null>(null);
+  const prevSelectedId = useRef<string | null>(selectedId);
   const bindReviewRow = (el: HTMLElement | null) => { reviewRow.current = el; };
   const reviewProps = (id: string) => scrollRequest?.rowId === id
     ? { ref: bindReviewRow, 'data-review-selected': selectedId === id || undefined }
@@ -134,7 +159,24 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
   const target = scrollRequest?.table;
 
   useEffect(() => {
+    if (prevSelectedId.current === selectedId) return;
+    prevSelectedId.current = selectedId;
+    const nextTab = selectedIdToTab(selectedId, extraction);
+    if (nextTab) {
+      setActiveTab(nextTab);
+    }
+  }, [selectedId, extraction]);
+
+  useEffect(() => {
     if (!scrollRequest) return;
+    const targetTab = sectionToTab(scrollRequest.section);
+    if (activeTab !== targetTab) {
+      setActiveTab(targetTab);
+      return;
+    }
+    if (lastScrollNonce.current === scrollRequest.nonce) return;
+    lastScrollNonce.current = scrollRequest.nonce;
+
     const targetRow = reviewRow.current ?? reviewTable.current;
     if (targetRow) {
       targetRow.scrollIntoView({ behavior: 'smooth', block: reviewRow.current ? 'center' : 'start', inline: 'nearest' });
@@ -148,7 +190,7 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
-  }, [scrollRequest]);
+  }, [scrollRequest, activeTab]);
 
   // --- Title Block ---
   const updateTitleField = (
@@ -372,36 +414,89 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
     items: extraction.semantic_dimensions.filter((d) => d.category === cat),
   })).filter((g) => g.items.length > 0);
 
+  const attributeCount = titleFields.length + extraction.semantic_dimensions.length;
+  const tableCount = (extraction.bom_items.length > 0 ? 1 : 0) + extraction.other_tables.length;
+  const textCount = extraction.technical_requirements.length + extraction.standalone_texts.length;
+
+  const tabHasReview: Record<InspectorTabId, boolean> = {
+    attributes: Boolean(needsReview('title')),
+    tables: Boolean(needsReview('bom') || needsReview('tables')),
+    texts: Boolean(needsReview('tech') || needsReview('standalone')),
+  };
+
+  const tabs: Array<{
+    id: InspectorTabId;
+    label: string;
+    count: number;
+    dotClass: string;
+  }> = [
+    { id: 'attributes', label: '属性', count: attributeCount, dotClass: 'bg-blue-600' },
+    { id: 'tables', label: '表格', count: tableCount, dotClass: 'bg-violet-600' },
+    { id: 'texts', label: '文本', count: textCount, dotClass: 'bg-amber-600' },
+  ];
+
   return (
     <div className="flex flex-col h-full bg-white border border-slate-200 rounded-lg overflow-hidden">
-      {/* Top Bar */}
-      <div className="flex items-center justify-between px-3.5 py-2 border-b border-slate-200 bg-slate-50/80 shrink-0">
-        <span className="text-xs font-semibold text-slate-900">属性栏</span>
-        <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums text-slate-400">
-          <span>参数 {titleFields.length + extraction.semantic_dimensions.length}</span>
-          <span aria-hidden="true">·</span>
-          <span>表格 {(extraction.bom_items.length > 0 ? 1 : 0) + extraction.other_tables.length}</span>
-          <span aria-hidden="true">·</span>
-          <span>文本 {extraction.technical_requirements.length + extraction.standalone_texts.length}</span>
+      {/* 3-Module Tab Switcher */}
+      <div className="border-b border-slate-200 bg-slate-50/80 shrink-0 p-1.5">
+        <div
+          role="tablist"
+          aria-label="校对结果模块"
+          className="grid grid-cols-3 gap-1"
+        >
+          {tabs.map((tab) => {
+            const isActive = activeTab === tab.id;
+            const hasReview = tabHasReview[tab.id];
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                onClick={() => setActiveTab(tab.id)}
+                className={`relative flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-md text-xs font-medium transition-all cursor-pointer ${
+                  isActive
+                    ? 'bg-white text-slate-900 shadow-xs ring-1 ring-slate-200/90'
+                    : 'text-slate-500 hover:text-slate-800 hover:bg-slate-200/50'
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    isActive ? tab.dotClass : 'bg-slate-300'
+                  }`}
+                />
+                <span className="truncate">{tab.label}</span>
+                <span
+                  className={`text-[10px] font-mono tabular-nums px-1 py-0.2 rounded ${
+                    isActive
+                      ? 'bg-slate-100 text-slate-700'
+                      : 'text-slate-400'
+                  }`}
+                >
+                  {tab.count}
+                </span>
+                {hasReview && (
+                  <span
+                    className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"
+                    title="包含待复核项"
+                    aria-label="待复核"
+                  />
+                )}
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      {/* Unified Single-Page Inspector organized into 3 Categories */}
-      <div className="flex-1 overflow-y-auto [&_[data-review-selected]]:bg-amber-200 [&_[data-review-selected]]:ring-1 [&_[data-review-selected]]:ring-inset [&_[data-review-selected]]:ring-amber-500">
+      {/* Tab Panel Content */}
+      <div
+        role="tabpanel"
+        className="flex-1 overflow-y-auto [&_[data-review-selected]]:bg-amber-200 [&_[data-review-selected]]:ring-1 [&_[data-review-selected]]:ring-inset [&_[data-review-selected]]:ring-amber-500"
+      >
         {/* ============================================================
-            CATEGORY 1: 参数属性（键值对：标题栏 + 视图区语义标注）
+            MODULE 1: 参数属性（键值对：标题栏 + 视图区语义标注）
            ============================================================ */}
-        <div>
-          <div className="sticky top-0 z-10 flex items-center justify-between px-3.5 py-2 bg-slate-100/95 backdrop-blur-xs border-b border-slate-200">
-            <div className="flex items-center gap-2">
-              <span className="w-1 h-3.5 rounded-full bg-blue-600" />
-              <h2 className="text-xs font-bold text-slate-900 tracking-wide">参数属性</h2>
-            </div>
-            <span className="text-[11px] font-mono tabular-nums text-slate-500">
-              {titleFields.length + extraction.semantic_dimensions.length}
-            </span>
-          </div>
-
+        {activeTab === 'attributes' && (
           <div className="divide-y divide-slate-200">
             {/* 1.1 标题栏 */}
             <section
@@ -590,22 +685,12 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
               )}
             </section>
           </div>
-        </div>
+        )}
 
         {/* ============================================================
-            CATEGORY 2: 工程表格（明细栏 / BOM + 工程附表）
+            MODULE 2: 工程表格（明细栏 / BOM + 工程附表）
            ============================================================ */}
-        <div className="border-t-2 border-slate-200">
-          <div className="sticky top-0 z-10 flex items-center justify-between px-3.5 py-2 bg-slate-100/95 backdrop-blur-xs border-b border-slate-200">
-            <div className="flex items-center gap-2">
-              <span className="w-1 h-3.5 rounded-full bg-violet-600" />
-              <h2 className="text-xs font-bold text-slate-900 tracking-wide">工程表格</h2>
-            </div>
-            <span className="text-[11px] font-mono tabular-nums text-slate-500">
-              {(extraction.bom_items.length > 0 ? 1 : 0) + extraction.other_tables.length}
-            </span>
-          </div>
-
+        {activeTab === 'tables' && (
           <div className="divide-y divide-slate-200">
             {/* 2.1 明细栏 / BOM */}
             <section
@@ -968,22 +1053,12 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
               )}
             </section>
           </div>
-        </div>
+        )}
 
         {/* ============================================================
-            CATEGORY 3: 文本说明（技术要求 + 独立说明 + 分类与摘要）
+            MODULE 3: 文本说明（技术要求 + 独立说明 + 分类与摘要）
            ============================================================ */}
-        <div className="border-t-2 border-slate-200">
-          <div className="sticky top-0 z-10 flex items-center justify-between px-3.5 py-2 bg-slate-100/95 backdrop-blur-xs border-b border-slate-200">
-            <div className="flex items-center gap-2">
-              <span className="w-1 h-3.5 rounded-full bg-amber-600" />
-              <h2 className="text-xs font-bold text-slate-900 tracking-wide">文本说明</h2>
-            </div>
-            <span className="text-[11px] font-mono tabular-nums text-slate-500">
-              {extraction.technical_requirements.length + extraction.standalone_texts.length}
-            </span>
-          </div>
-
+        {activeTab === 'texts' && (
           <div className="divide-y divide-slate-200">
             {/* 3.1 技术要求 */}
             <section
@@ -1214,7 +1289,7 @@ export const ExtractionEditor: React.FC<ExtractionEditorProps> = ({
               </div>
             </section>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );

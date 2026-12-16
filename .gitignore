@@ -19,3 +19,7 @@ output/pdf/
 tmp/pdfs/
 .venv/
 __pycache__/
+
+# Local demo video build workspace (scripts, TTS models, raw captures)
+demo_video/
+

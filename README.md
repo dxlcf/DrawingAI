@@ -2,20 +2,30 @@
 
 [![License](https://img.shields.io/badge/license-AGPL--3.0--only-2563eb)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-24-43853d)](docs/deployment.md)
+[![TypeScript](https://img.shields.io/badge/TypeScript-7.0-3178c6)](tsconfig.json)
 [![Python](https://img.shields.io/badge/Python-3.13-3776ab)](server/requirements.lock)
 
-**可自部署的工程图纸管理与检索工具。** 从一张 DWG 出发，在浏览器里核对尺寸、追溯装配关系，或从整套图纸中找到相似零件。
+**DrawingAI 是一个可自部署的工程图纸管理与智能检索平台。** 你可以按项目集中管理 CAD 图纸、PDF 和扫描件，用 AI 批量提取图号、材料、尺寸和物料明细，在浏览器里对照原图校对。整理好图纸库后，可以按参数查找零件、用参考图搜索相似设计，或从装配图生成多级物料清单（BOM）。
 
 [快速开始](#快速开始) · [使用指南](docs/usage.md) · [部署与备份](docs/deployment.md) · [接口参考](docs/api.md) · [全部文档](docs/README.md)
 
-## 可以做什么
+## 功能演示
 
-| 工程任务 | 操作与结果 |
+<video src="docs/assets/demo/drawingai-demo.mp4" poster="docs/assets/demo/drawingai-demo-poster.png" controls width="100%"></video>
+
+> 如果当前阅读器未直接渲染视频播放器，可点击查看 [DrawingAI 功能介绍视频（MP4，2 分 46 秒）](docs/assets/demo/drawingai-demo.mp4)。
+
+## 核心功能
+
+| 功能 | 可以完成的操作 |
 | --- | --- |
-| 预览供应商发来的图纸 | 在本地将二维 DWG 转成可搜索的矢量 PDF，无需商业 CAD 软件或模型密钥 |
-| 核对图签和尺寸 | 用视觉模型提取图号、材料、尺寸与明细，回到原图定位并保存校对 |
-| 追溯装配关系 | 从物料清单（BOM）关联子图，展开多级用量，导出 CSV 或 JSON |
-| 查找可复用的零件 | 按材料和尺寸筛选，按关键词检索，或启用向量检索后以图搜图 |
+| [图纸管理与预览](docs/usage.md#文件与配对规则) | 按文件夹批量导入 DWG、DXF、PDF 和图片。无需安装商业 CAD 软件，即可在本地将二维 DWG 转成可搜索的矢量 PDF |
+| [多图框拆图](docs/usage.md#多图框拆图) | 自动将一份 DWG 中的多个图框拆成独立图纸，保留原件。同图号、同图名时优先选最小图幅，各分图可单独解析、校对和检索 |
+| [AI 批量解析](docs/usage.md#批量解析) | 识别标题栏、明细栏和尺寸标注，提取图号、材料、公差、技术要求和物料明细。可查看每张图的解析进度并重试失败任务 |
+| [自动审核与人工校对](docs/usage.md#自动审核与人工复核) | 系统对照整页图纸复核标题栏和明细栏。你可以在原图上定位标注，核对并修正识别结果 |
+| [图纸检索与以图搜图](docs/usage.md#检索与核对依据) | 按图号、材料、尺寸或关键词查找图纸。启用向量检索后，还可以上传参考图或描述外形，例如“带四个安装孔的圆形端盖”，查找相似零件 |
+| [多级 BOM](docs/usage.md#构建与校对-bom) | 将装配图明细与项目中的子图自动关联，人工确认版本或尺寸冲突，逐级展开零件用量，导出 CSV 或 JSON |
+| [AI 问答](docs/usage.md#右侧-ai-助手) | 追问单张图纸的技术要求，跨图比较材料和尺寸，或查询零件的装配关系。点击检索回答中的引用可回到原图核对依据 |
 
 ## 快速开始
 
@@ -30,10 +40,12 @@ $env:PORT = '3001'
 bun run dev
 ```
 
-打开 [CAD 健康检查](http://127.0.0.1:3001/api/convert/health)，确认返回 `"ok": true`。进入[图纸管理](http://127.0.0.1:3001/)，上传一张二维 DWG 并打开预览。如果字体检查失败，先[配置中文字体](docs/deployment.md#cad-环境与中文字体)。
+打开 [CAD 健康检查](http://127.0.0.1:3001/api/convert/health)，确认返回 `"ok": true`。进入[图纸管理](http://127.0.0.1:3001/)，上传一张单图框二维 DWG 并打开预览。如果字体检查失败，先[配置中文字体](docs/deployment.md#cad-环境与中文字体)。
 
 > [!IMPORTANT]
 > 同一服务的用户共享图纸库。对外开放前请[配置访问控制](docs/deployment.md#访问控制)。解析、问答和后台索引可能把图纸内容发送给模型服务并产生费用。
+
+**仅试用本地预览时，请使用单图框样例。** 单独上传多图框 DWG 时，即使关闭“其他文件上传后自动解析”，系统也会自动提交分图解析。已配置模型时可能产生费用。
 
 下一步，按[模型配置](docs/deployment.md#模型配置)接入视觉模型，完成[第一次解析与校对](docs/usage.md#从上传到检索)。本地预览和关键词检索无需 Qdrant。
 
