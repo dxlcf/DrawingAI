@@ -1,23 +1,34 @@
 # DrawingAI 仓库指南
 
-用中文回答。界面文案与项目文档沿用简体中文。开始修改前查看 `git status --short` 和目标文件的差异，保留工作区已有改动。
+DrawingAI 是可自部署的工程图纸管理与检索工具，支持图纸解析、人工校对、物料清单（BOM）构建和跨图纸检索。界面文案和项目文档使用简体中文。
 
-## 从哪里开始
+## 项目导航
 
-按任务查阅[文档首页](docs/README.md)。跨模块改动先看[系统架构](docs/architecture.md)，测试环境见[隔离试用环境](docs/testing.md#隔离试用环境)。
+- 按任务查阅[文档首页](docs/README.md)，跨模块修改先读[系统架构](docs/architecture.md)。环境准备见[快速开始](README.md#快速开始)和[部署与配置](docs/deployment.md)。
+- 修改前查找相关实现、调用关系和测试，以当前代码核实实际行为。发现相关文档过时时同步修正。
 
-- 本地环境使用 Node.js 24、Bun 和 uv。在根目录执行 `bun install --frozen-lockfile`，CAD 环境执行 `bun run cad:setup`。用 `bun run dev` 同时启动 Express 和 Vite，默认端口 3000。字体、端口、Qdrant 和生产模式见[部署与配置](docs/deployment.md)。
-- 界面在 `src/components/`，共享数据类型在 `src/types/`。后端也会直接导入 `src/lib/`，共享模块应避免在顶层访问浏览器 API。服务端直接运行 TypeScript，保留相对导入的文件扩展名。
-- 从 `server.ts` 查找路由。图纸、项目与解析队列从 `server/taskRoutes.ts` 进入。DWG 转换沿 `server/cad.ts` → `cad-worker.ts` → `dwg.ts` 跟踪，PDF 绘制在 `server/cad_pdf.py`。检索先读[检索原理](docs/drawing-search.md)，再查 `server/search/`。
+## 动手前
 
-## 修改时要保持的行为
+- 查看 `git status --short` 和 `git diff HEAD -- <目标文件>`，保留工作区已有改动。
+- 修复缺陷时先用最小样例复现，明确预期结果，尽量补充能复现原问题的回归测试。
+- 测试服务使用[独立端口和临时数据目录](docs/testing.md#隔离试用环境)。临时 `DRAWINGAI_DATA_DIR` 不隔离模型配置。优先使用合成样例和模拟响应，真实图纸联网评测前确认数据可外发。
 
-- 图纸写入检查记录 `version`，BOM 决策检查项目 `revision`。移动、删除或校对图纸时，同步检查项目归属、装配关系和索引失效。解析失败或停止应保留上次成功结果。
-- 图面坐标以左上角为原点，横纵轴归一化到 0–1000。变更裁切、旋转或定位时，同时核对预览、校对框和检索引用。保留人工校对结果。
-- 测试服务使用独立的临时 `DRAWINGAI_DATA_DIR`。勿提交密钥、原始图纸、标注、数据库或模型输出。涉及真实图纸的联网评测前先确认数据可外发，优先使用合成样例和模拟模型响应。
+## 关键约束
 
-## 验证与文档
+- 图纸写入检查记录 `version`，BOM 决策检查项目 `revision`。移动、删除或校对图纸时，核对项目归属、装配关系和索引失效逻辑。
+- 解析失败或停止时保留上次成功结果。重试、自动修复和保存时保留人工校对结果。
+- 图面坐标以左上角为原点，横纵轴分别归一化到 0–1000。改动裁切、旋转或定位后，用同一处标注核对预览、校对框和检索引用。
+- 前后端共享模块避免在顶层访问浏览器 API。服务端 TypeScript 的相对导入保留文件扩展名。
 
-- 代码改动先跑相关测试，例如 `node --import tsx --test eval/positioning.test.ts`，再运行 `bun run test` 和 `bun run lint`。新增测试文件要登记到 `package.json` 的 `test` 脚本。前端或构建改动另跑 `bun run build`，界面改动检查桌面和窄屏下的相关操作。
-- 本地 CAD 样本验收与付费模型评测分开进行，见[开发验证](docs/testing.md)。说明实际执行的检查、失败项及未验证部分。
-- [README](README.md) 保留快速启动和导航。行为变更更新[使用指南](docs/usage.md)，配置变更更新[部署文档](docs/deployment.md)，接口变更更新[接口参考](docs/api.md)。新增专题文档时更新 [docs/README.md](docs/README.md)，避免重复维护相同的启动步骤。仅改文档时检查链接、命令与实现是否一致，无需重跑应用测试。
+## 验证与交付
+
+- 仅改文档时核对链接、命令和实现，无需运行应用测试。
+- 代码改动先按[回归测试对照表](docs/testing.md#按改动选择回归测试)运行相关测试，再运行 `bun run test` 和 `bun run lint`。新增测试文件须纳入 `bun run test`。
+- 前端或构建改动另跑 `bun run build`。界面改动在桌面和窄屏下实际验证相关操作。
+- 按[开发验证](docs/testing.md)分开执行本地 CAD 样本验收和付费模型评测。交付前复查差异，说明实际执行的检查、失败项和未验证部分。
+- 行为、配置、接口变更分别更新[使用指南](docs/usage.md)、[部署文档](docs/deployment.md)、[接口参考](docs/api.md)。新增专题文档时更新[文档首页](docs/README.md)。
+
+## Git 提交
+
+- 提交前用 `git diff --cached` 核对暂存内容，只提交本次任务相关改动。勿提交密钥、原始图纸、标注、数据库或模型输出。
+- 标题必须使用 `type(scope): 中文摘要`，类型和模块名均用小写英文，半角冒号后加一个空格。例如 `fix(parsing): 修复技术要求长文本显示不全的问题`。
