@@ -35,6 +35,41 @@ test('DWG 多行文字按替代字体实际换行高度收缩，保留能放下�
 });
 
 const cadPython = process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python';
+test('DWG 填充边界的冗余节点可无损修复，无法修复时只跳过该填充', {
+  skip: !existsSync(cadPython) && '需先运行 bun run cad:setup',
+}, () => {
+  execFileSync(cadPython, ['-c', String.raw`
+import io
+import ezdxf
+from server.cad_pdf import render
+
+def pdf(extra=None, pattern=True):
+    doc = ezdxf.new()
+    model = doc.modelspace()
+    model.add_line((1, 1), (9, 1))
+    if extra is not None:
+        hatch = model.add_hatch()
+        if pattern:
+            hatch.set_pattern_fill("ANSI31", scale=0.1)
+        path = hatch.paths.add_edge_path()
+        path.add_spline(control_points=[(2, 2), (2, 8), (8, 8), (8, 2)],
+                        knot_values=[0]*4 + [5]*4 + extra, degree=3)
+        path.add_line((8, 2), (2, 2))
+    stream = io.StringIO()
+    doc.write(stream)
+    return render(stream.getvalue().encode(), {
+        "origin": {"x": 0, "y": 0}, "w": 10, "h": 10, "sheet": None, "extents": {}
+    })
+
+line_only = pdf()
+for pattern in (True, False):
+    reference = pdf([], pattern)
+    assert reference != line_only
+    assert pdf([1]*4, pattern) == reference
+    assert pdf([2, 3], pattern) == line_only
+`]);
+});
+
 test('DWG 多行文字按嵌套字高、首行缩进和实测范围排版，不压到下方表格', {
   skip: !existsSync(cadPython) && '需先运行 bun run cad:setup',
 }, () => {

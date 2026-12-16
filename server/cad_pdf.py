@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import ezdxf
+from ezdxf.entities.boundary_paths import EdgePath, SplineEdge
 from ezdxf.tools.text import MTextContext, MTextParser, TokenType
 from ezdxf.addons import acadctb
 from ezdxf.addons.drawing import Frontend, RenderContext, config
@@ -113,6 +114,28 @@ class Drawing(Frontend):
             max_flattening_distance=0.025 * mm / scale,
             hatching_timeout=2.0,
         ))
+
+    def draw_hatch_entity(self, entity, properties, *, loops=None):
+        if loops is None:
+            for path in entity.paths:
+                if not isinstance(path, EdgePath):
+                    continue
+                for edge in path.edges:
+                    if not isinstance(edge, SplineEdge):
+                        continue
+                    count = len(edge.control_points)
+                    required = count + edge.degree + 1
+                    knots = edge.knot_values
+                    # Some LibreDWG exports append one unit value per control
+                    # point to the knot vector. Keep the original knots intact.
+                    if count and len(knots) == required + count and all(
+                        k == 1.0 for k in knots[required:]
+                    ):
+                        del knots[required:]
+                    # Dropping a single edge could fill a hole or open a loop.
+                    if not edge.is_valid() or (edge.weights and len(edge.weights) != count):
+                        return
+        super().draw_hatch_entity(entity, properties, loops=loops)
 
     def label(self, content, origin, angle, height, width_factor, align, dy, fit=0.0):
         # Some MTEXT attributes retain DXF Unicode escapes after plain_text().
