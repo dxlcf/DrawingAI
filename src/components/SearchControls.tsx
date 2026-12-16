@@ -243,7 +243,7 @@ export function IndexControl({ project, drawings }: { project: string; drawings:
             )}
             {!s.enabled && (
               <p className="mt-3 leading-5">
-                启用后自动将本项目的文本片段和高清页图发送给服务端配置的嵌入模型，可能产生费用。
+                启用后自动将本项目的文本片段和高清页图发送给“检索模型”中配置的嵌入模型，可能产生费用。
               </p>
             )}
             {s.message && <p className="mt-2 text-amber-700">{s.message}</p>}

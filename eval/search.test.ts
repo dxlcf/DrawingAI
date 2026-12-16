@@ -15,7 +15,8 @@ import { SearchEngine, fuse } from '../server/search/engine.ts';
 import { findPages, infer, filtersFrom } from '../server/search/filters.ts';
 import { SearchIndexer } from '../server/search/indexer.ts';
 import { dimensionParts, materialParts, tokens } from '../server/search/projection.ts';
-import { dimensions, normalize, SearchProvider } from '../server/search/providers.ts';
+import { validateModels, publicModels } from '../server/search/routes.ts';
+import { connection, dimensions, normalize, SearchProvider } from '../server/search/providers.ts';
 import { Qdrant, type VectorPoint } from '../server/search/qdrant.ts';
 import { createEmptyExtraction, type DrawingRecord, type SemanticDimension } from '../src/types/drawing.ts';
 import type { Channel, SearchTrace } from '../src/types/search.ts';
@@ -1014,3 +1015,25 @@ test(
     );
   }
 );
+
+test('检索模型共用连接、单独覆盖、密钥脱敏及地址绑定', async () => {
+  const ids = { text: 't', image: 'i', rerank: 'r' };
+  const baseUrl = 'https://1.1.1.1/v1';
+  const shared = { baseUrl, apiKey: 'secret-shared' };
+  const image = { baseUrl: '', apiKey: 'secret-image' };
+  const rerank = { baseUrl: 'https://8.8.8.8/v1', apiKey: 'secret-rerank' };
+  const saved = await validateModels({ ...ids, connections: { shared, image, rerank } }, ids);
+  const view = publicModels(saved);
+  assert.doesNotMatch(JSON.stringify(view), /secret-/);
+  const updated = await validateModels(view, saved);
+  assert.deepEqual(connection(updated, 'text'), shared);
+  assert.deepEqual(connection(updated, 'image'), { baseUrl, apiKey: image.apiKey });
+  assert.deepEqual(connection(updated, 'rerank'), rerank);
+  await assert.rejects(validateModels({ ...ids, connections: {
+    shared: { baseUrl: rerank.baseUrl },
+  } }, saved), /重新填写/);
+  const cleared = await validateModels({ ...ids, connections: {
+    image: { baseUrl: '', clearKey: true },
+  } }, saved);
+  assert.deepEqual(connection(cleared, 'image'), shared);
+});

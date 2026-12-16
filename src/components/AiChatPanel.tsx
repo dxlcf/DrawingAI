@@ -324,7 +324,7 @@ export function AiChatPanel(props: Props) {
           className="block max-h-32 min-h-12 w-full resize-none bg-transparent px-1 text-[13px] leading-5 outline-none field-sizing-content placeholder:text-slate-400" />
         <div className="mt-1 flex items-center justify-between gap-2">
           <button type="button" title="打开模型设置" onClick={onOpenSettings} className="flex min-w-0 items-center gap-1.5 px-1 text-[11px] text-slate-500 hover:text-blue-700">
-            <Settings2 className="size-3.5 shrink-0" /><span className="truncate">{settings.llm.modelName || '服务端默认模型'}</span>
+            <Settings2 className="size-3.5 shrink-0" /><span className="truncate">{settings.llm.modelName || '配置视觉模型'}</span>
           </button>
           {sending ? <button key="stop" type="button" className="icon-action border border-slate-200" aria-label="停止回答" onClick={() => cancel()}>
             <Square className="size-3.5" />

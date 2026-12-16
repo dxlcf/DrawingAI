@@ -1,7 +1,16 @@
 import type { Box2D } from './drawing.ts';
 
 export type Channel = 'text' | 'image';
+export type SearchScope = 'shared' | Channel | 'rerank';
+export interface SearchConnection {
+  baseUrl?: string;
+  apiKey?: string;
+  hasKey?: boolean;
+  clearKey?: boolean;
+  keyUrl?: string;
+}
 export interface SearchModels {
+  connections?: Partial<Record<SearchScope, SearchConnection>>;
   text: string;
   image: string;
   rerank: string;

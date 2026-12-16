@@ -249,7 +249,7 @@ export default function App() {
           <div className="min-w-0">
             <div className="text-sm font-medium leading-tight">系统设置</div>
             <div className="text-[11px] text-slate-500 font-mono truncate mt-0.5">
-              {settings.llm.modelName || '服务端默认模型'}
+              {settings.llm.modelName || '配置视觉模型'}
             </div>
           </div>
         </button>

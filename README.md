@@ -29,16 +29,19 @@
 
 ## 快速开始
 
-准备 Git、Node.js 24、Bun 和 uv。以下命令使用 PowerShell，首次安装需要联网。已有仓库时直接从项目根目录执行安装命令。
+准备 Git、Node.js 24、Bun 和 uv。首次安装需联网。已有仓库时，在项目根目录从 `bun install` 开始。
 
-```powershell
+```sh
 git clone https://github.com/dxlcf/DrawingAI.git
-Set-Location DrawingAI
+cd DrawingAI
 bun install --frozen-lockfile
 bun run cad:setup
-$env:PORT = '3001'
-bun run dev
 ```
+
+按终端选择一条启动命令。
+
+- Linux Bash：`PORT=3001 bun run dev`
+- PowerShell：`$env:PORT='3001'; bun run dev`
 
 打开 [CAD 健康检查](http://127.0.0.1:3001/api/convert/health)，确认返回 `"ok": true`。进入[图纸管理](http://127.0.0.1:3001/)，上传一张单图框二维 DWG 并打开预览。如果字体检查失败，先[配置中文字体](docs/deployment.md#cad-环境与中文字体)。
 
@@ -47,7 +50,14 @@ bun run dev
 
 **仅试用本地预览时，请使用单图框样例。** 单独上传多图框 DWG 时，即使关闭“其他文件上传后自动解析”，系统也会自动提交分图解析。已配置模型时可能产生费用。
 
-下一步，按[模型配置](docs/deployment.md#模型配置)接入视觉模型，完成[第一次解析与校对](docs/usage.md#从上传到检索)。本地预览和关键词检索无需 Qdrant。
+### 按需配置
+
+本地预览和关键词检索无需 Qdrant。如需使用模型，请在「系统设置」中填写你所用服务的连接信息。
+
+- **视觉模型**（解析与问答）：填写 API Base URL、API Key 和视觉模型 ID。
+- **检索模型**（向量检索）：先[启动或连接 Qdrant](docs/deployment.md#检索服务)，再填写文本嵌入和整图嵌入的模型 ID，重排模型可选。三个模型可共用一组 URL 和 Key，也可分别填写。检索设置对同一部署下的所有项目生效。
+
+保存后即可[开始解析与校对](docs/usage.md#从上传到检索)。
 
 ## 参与开发
 

@@ -2,13 +2,11 @@
 
 [文档首页](README.md) · [访问控制与部署](deployment.md)
 
-示例使用 PowerShell 7 和快速启动端口 `3001`。未设置 `PORT` 时请改用 `3000`。以下命令可在空库运行，无需私有样本或模型密钥。
+示例使用 `curl`（Linux Bash 或 PowerShell 7.3+）和快速启动端口 `3001`。未设置 `PORT` 时请改用 `3000`。以下命令可在空库运行，无需私有样本或模型密钥。
 
-```powershell
-$api = 'http://127.0.0.1:3001/api'
-$headers = @{ 'X-Drawing-Library' = 'shared' }
-Invoke-RestMethod "$api/convert/health"
-Invoke-RestMethod "$api/projects" -Headers $headers
+```sh
+curl "http://127.0.0.1:3001/api/convert/health"
+curl -H 'X-Drawing-Library: shared' "http://127.0.0.1:3001/api/projects"
 ```
 
 CAD 就绪时返回 `ok: true`。新库的项目列表含 `id` 为 `default` 的默认项目。图纸、项目、共享解析队列与检索接口均需上面的请求头。它用于标识共享库，不能代替身份验证。
@@ -29,14 +27,18 @@ CAD 就绪时返回 `ok: true`。新库的项目列表含 `id` 为 `default` 的
 
 将原 DWG 与选中项的 `key` 一起传给 `dwg-to-pdf` 或 `dwg-to-json`，使用查询参数 `?frame=<URL 编码的 key>`。省略时仍按主图处理，找不到指定图框时返回 422。分图记录通过 `dwgSheet` 保存原件 ID（`parentId`）、图框标识（`key`）和展示序号（`index`，从 1 开始）。共享库任务以已存记录中的图框标识为准。
 
-四个 POST 接口均接收 `multipart/form-data` 的 `file` 字段，单个文件上限 50 MB，无需模型密钥。以下 PowerShell 7 示例使用本地评测样本。仓库不含原图，请替换为自己的 DWG 路径。
+四个 POST 接口均接收 `multipart/form-data` 的 `file` 字段，单个文件上限 50 MB，无需模型密钥。在项目根目录运行。请将样本路径换成本地 DWG，输出的同名 PDF 会被覆盖。仓库不含原图，请替换为自己的 DWG 路径。
 
-```powershell
-$base = 'http://localhost:3001/api/convert'
-$file = Get-Item -LiteralPath '.\eval\dwg30\inputs\P01.dwg'
-Invoke-RestMethod "$base/health"
-Invoke-RestMethod "$base/dwg-to-json" -Method Post -Form @{file=$file}
-Invoke-WebRequest "$base/dwg-to-pdf" -Method Post -Form @{file=$file} -OutFile "$env:TEMP\drawingai-P01.pdf"
+```sh
+curl -F 'file=@eval/dwg30/inputs/P01.dwg' "http://127.0.0.1:3001/api/convert/dwg-sheets"
+curl -F 'file=@eval/dwg30/inputs/P01.dwg' "http://127.0.0.1:3001/api/convert/dwg-to-json"
+curl -F 'file=@eval/dwg30/inputs/P01.dwg' "http://127.0.0.1:3001/api/convert/dwg-to-pdf" -o drawingai-P01.pdf
+```
+
+如有第二个图框，将 `KEY` 替换为 `sheets[1].key` 的 URL 编码值，单独导出该页。
+
+```sh
+curl -F 'file=@eval/dwg30/inputs/P01.dwg' "http://127.0.0.1:3001/api/convert/dwg-to-pdf?frame=KEY" -o drawingai-P01-sheet2.pdf
 ```
 
 `texts` 和 `dimensions` 的坐标以左上角为原点，横纵轴均归一化到 0–1000。`bom` 各列依次为序号、代号、名称、材料、数量、单重、规格、备注。`ports` 各列依次为管口符号、代号、名称、数量、材料、单重、总重、备注。未识别为结构化表格的文字可在 `texts` 中查看。
@@ -87,12 +89,12 @@ Invoke-WebRequest "$base/dwg-to-pdf" -Method Post -Form @{file=$file} -OutFile "
 
 ## 图纸检索
 
-沿用本页开头的变量。将 `default` 替换为项目列表中的 ID 即可切换范围。
+将 `default` 替换为项目列表中的 ID 即可切换范围。
 
-```powershell
-Invoke-RestMethod "$api/search/health" -Headers $headers
-Invoke-RestMethod "$api/projects/default/search/index" -Headers $headers
-Invoke-RestMethod "$api/projects/default/search" -Headers $headers -Method Post -ContentType 'application/json' -Body '{"query":"304"}'
+```sh
+curl -H 'X-Drawing-Library: shared' "http://127.0.0.1:3001/api/search/health"
+curl -H 'X-Drawing-Library: shared' "http://127.0.0.1:3001/api/projects/default/search/index"
+curl -H 'X-Drawing-Library: shared' -H 'Content-Type: application/json' -d '{"query":"304"}' "http://127.0.0.1:3001/api/projects/default/search"
 ```
 
 空库返回 `{"hits":[],"total":0,"ranked":false,"warnings":[]}`。健康检查的 `online` 表示 Qdrant 连接状态，`configured` 表示服务端已设置模型地址和密钥。两者都不代表当前项目的图纸已全部索引。
@@ -102,7 +104,9 @@ Invoke-RestMethod "$api/projects/default/search" -Headers $headers -Method Post 
 | `POST /api/projects/:id/search/index` | JSON 字段 `action` 可取 `enable`、`pause`、`resume`、`retry`、`rebuild` |
 | `POST /api/projects/:id/search/reference` | 提交 `image` 生成临时参考图 |
 | `POST /api/search/models/test` | 检测检索模型配置，可能产生调用费用 |
-| `PUT /api/search/models` | 更新全局检索模型，更换嵌入模型会触发对应向量重建 |
+| `PUT /api/search/models` | 更新全局检索模型和连接，更换嵌入模型会触发对应向量重建 |
+
+检测和保存检索模型均接收 `text`、`image`、`rerank` 模型名及可选的 `connections`。其中 `shared` 为共用连接，`text`、`image`、`rerank` 可分别覆盖。每项传 `baseUrl`（空串继承上级地址）和可选的 `apiKey`。省略连接项会保留原配置，密钥留空保留已保存的值，传 `clearKey: true` 可清除。仅相同地址可继承密钥。健康检查和保存响应仅返回地址及 `hasKey` 标记，不返回密钥。
 
 ## 解析结果的审核字段
 

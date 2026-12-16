@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { X, Eye, EyeOff, ScanEye, Radar, SlidersHorizontal, Check, Loader2, Database } from 'lucide-react';
-import type { SearchModels } from '../types/search';
+import type { SearchModels, SearchScope, SearchConnection } from '../types/search';
 import { searchApi } from '../lib/searchClient';
 import { MAX_CONCURRENCY, validConcurrency } from '../lib/parseQueue';
 import type { AppSettings } from '../types/drawing';
@@ -57,6 +57,38 @@ const SettingsForm: React.FC<SettingsModalProps> = ({
     searchApi<{online:boolean; configured:boolean;models:SearchModels}>('','search/health')
       .then(data=>{setHealth(data);setSearch(data.models);}).catch(e=>setConfigError(e.message));
   },[tab,health]);
+
+  function connectionFields(scope: SearchScope) {
+    if (!search) return null;
+    const item = search.connections?.[scope] || {};
+    const shared = scope === 'shared';
+    function update(change: SearchConnection) {
+      setSearch(current => current && ({ ...current, connections: {
+        ...current.connections, [scope]: { ...item, ...change },
+      }}));
+      resetNotice();
+      setConfigError('');
+    }
+    return <div className="grid gap-3 sm:grid-cols-2 text-xs font-medium">
+      <label className="min-w-0">API Base URL
+        <input className={field} value={item.baseUrl || ''} disabled={!!busy}
+          placeholder={shared ? 'https://api.example.com/v1' : '留空使用共用地址'}
+          onChange={e => update({baseUrl:e.target.value})}/>
+      </label>
+      <div className="min-w-0">
+        <label>API Key
+          <input className={field} type="password" autoComplete="new-password" disabled={!!busy}
+            value={item.apiKey || ''}
+            placeholder={item.hasKey && !item.clearKey ? '已保存，留空保留' : shared ? '填写共用 API Key' : '同地址可用共用密钥'}
+            onChange={e => update({apiKey:e.target.value, clearKey:false})}/>
+        </label>
+        {item.hasKey && !item.apiKey && <button type="button" disabled={!!busy}
+          className="mt-2 text-blue-600" onClick={()=>update({clearKey:!item.clearKey})}>
+          {item.clearKey ? '保存时清除密钥 · 撤销' : '清除已保存的密钥'}
+        </button>}
+      </div>
+    </div>;
+  }
 
   const handleSave = async () => {
     if (!validConcurrency(Number(limit))) {
@@ -211,13 +243,23 @@ const SettingsForm: React.FC<SettingsModalProps> = ({
           {tab===2 ? <div className="space-y-4">
             {search && health ? <>
               <div className="rounded-lg bg-slate-50 p-3 text-xs leading-6">
-                <p className="font-semibold">Qdrant · {health.online?'已连接':'未连接'}　服务端模型 · {health.configured?'已配置':'缺少地址或密钥'}</p>
-                <p className="text-slate-600">所有项目共用服务端模型地址和密钥。更换嵌入模型会更新已启用项目的向量，可能产生费用。</p>
+                <p className="font-semibold">Qdrant · {health.online?'已连接':'未连接'}　已保存的检索配置 · {health.configured?'已配置':'缺少地址或密钥'}</p>
+                <p className="text-slate-600">设置对所有项目生效。三个模型默认共用下方配置，可分别覆盖。更换嵌入模型会更新已启用项目的向量，可能产生费用。</p>
               </div>
-              {(['text','image','rerank'] as const).map(key=><label key={key} className="block space-y-1 text-xs font-medium">
+              <h3 className="text-sm font-semibold">共用连接</h3>
+              {connectionFields('shared')}
+              {(['text','image','rerank'] as const).map(key=><div key={key} className="border-t border-slate-200 pt-3"><label className="block space-y-1 text-xs font-medium">
                 <span>{{text:'文本嵌入 · 2560 维', image:'整图嵌入 · 2048 维',rerank:'多模态重排 · 留空关闭'}[key]}</span>
-                <input className={field} value={search[key]} onChange={e=>{setSearch({...search,[key]:e.target.value.trim()});resetNotice();}}/>
-              </label>)}
+                <input className={field} disabled={!!busy} value={search[key]} onChange={e=>{setSearch({...search,[key]:e.target.value.trim()});resetNotice();}}/>
+              </label>
+                <details className="mt-2 text-xs">
+                  <summary className="cursor-pointer text-blue-600 mb-2">
+                    单独配置 URL 和 Key · {search.connections?.[key]?.baseUrl || search.connections?.[key]?.apiKey ||
+                      (search.connections?.[key]?.hasKey && !search.connections[key]?.clearKey) ? '已覆盖' : '使用共用连接'}
+                  </summary>
+                  {connectionFields(key)}
+                </details>
+              </div>)}
               <button className={button} disabled={!!busy} onClick={async()=>{
                 setBusy('search');resetNotice();
                 try {
@@ -230,22 +272,7 @@ const SettingsForm: React.FC<SettingsModalProps> = ({
             </> : !configError && '正在读取服务状态…'}
           </div> : tab===0 ? (
             <>
-              <div className="flex items-center justify-between gap-3">
-                <span className="font-semibold">OpenAI 兼容接口</span>
-                <button
-                  disabled={!!busy}
-                  className="text-xs text-blue-700 hover:underline"
-                  onClick={() => {
-                    reset();
-                    setBaseUrl('');
-                    setApiKey('');
-                    setModelName('');
-                    setShowKey(false);
-                  }}
-                >
-                  使用服务端默认配置
-                </button>
-              </div>
+              <h3 className="font-semibold">OpenAI 兼容接口</h3>
               <fieldset disabled={!!busy} className="space-y-4">
                 <label className="block space-y-2">
                   <span>API 地址</span>
@@ -267,7 +294,7 @@ const SettingsForm: React.FC<SettingsModalProps> = ({
                       autoComplete="off"
                       type={showKey ? 'text' : 'password'}
                       className={field + ' pr-12'}
-                      placeholder="留空使用匹配的服务端密钥"
+                      placeholder="填写模型服务的 API Key"
                       value={apiKey}
                       onChange={(e) => {
                         setApiKey(e.target.value);
@@ -283,7 +310,7 @@ const SettingsForm: React.FC<SettingsModalProps> = ({
                     </button>
                   </div>
                   <p className="text-xs text-slate-500">
-                    填写的密钥会保存在当前浏览器中。全部留空时使用服务端配置。
+                    填写的密钥会保存在当前浏览器中。
                   </p>
                 </div>
                 <div className="border-t border-slate-100 pt-4 space-y-2">

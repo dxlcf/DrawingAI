@@ -8,12 +8,17 @@
 
 ## DWG 渲染对照
 
-[实验报告](RENDER_REPORT.md)比较后台 PDF 与原始 DWG 的简化二维视图。使用 Node.js 24、项目的 CAD 环境和本地 Chromium。以下示例将浏览器依赖装到隔离目录。compare-render 和 render-layout 会把页图或裁图发送给已配置的模型，联合解析还会发送 CAD 文字。使用有权限的模型和样本，按顺序执行。换代码或配置时使用新的实验名。
+[实验报告](RENDER_REPORT.md)比较后台 PDF 与原始 DWG 的简化二维视图。使用 Node.js 24、项目的 CAD 环境和本地 Chromium。以下示例将浏览器依赖装到临时目录。compare-render 和 render-layout 会把页图或裁图发送给已配置的模型，联合解析还会发送 CAD 文字。使用有权限的模型和样本，按顺序执行。换代码或配置时使用新的实验名。
 
-```powershell
-$tools = Join-Path $env:TEMP 'drawingai-render-tools'
-npm install --prefix $tools playwright-core@1.65.2
-$env:NODE_PATH = Join-Path $tools 'node_modules'
+先在新终端设置依赖目录。
+
+- Linux Bash：`tools=$(mktemp -d) && export NODE_PATH="$tools/node_modules"`
+- PowerShell：`$tools = Join-Path $env:TEMP 'drawingai-render-tools'; $env:NODE_PATH = "$tools/node_modules"`
+
+在同一终端运行。
+
+```sh
+npm install --prefix "$tools" playwright-core@1.65.2
 node "$tools/node_modules/playwright-core/cli.js" install chromium
 node eval/compare-render.mjs render-new all 5
 node eval/render-layout.mjs render-new all 3
@@ -29,6 +34,14 @@ node eval/report-render.mjs render-new all
 在该目录打开 `review.html` 对照原图、标注与核对记录。`review.csv` 提供逐页索引，`sources.json` 记录来源。标签沿用原集的 JSON 结构和待人工复核状态。原图中的重复行号和缺项照录，不补猜。不要用首次测试结果反向改写参考值。
 
 以下命令只做本地校验。指定新集后，评测输出隔离到 `eval/runs/dwg30-next/<实验名>/`。原集的导入器会拒绝写入新集。需要联网实测时另行确认新图纸的外发授权。
+
+Linux Bash
+
+```bash
+DRAWINGAI_EVAL_DATASET=dwg30-next node --import tsx --test eval/regression.test.ts
+```
+
+PowerShell
 
 ```powershell
 $env:DRAWINGAI_EVAL_DATASET = 'dwg30-next'
@@ -50,12 +63,11 @@ Remove-Item Env:DRAWINGAI_EVAL_DATASET
 | `runs/<实验名>/P01.json` 等 | 预测结果、模型名、耗时、用量和失败重试记录 |
 | `runs/<实验名>/score-*.json` | 汇总和逐图分数，包含分子、预测数和参考数 |
 
-原图、标注和模型输出含业务内容，保存在本机且已加入 Git 忽略规则。项目清单和脚本可用于重建。使用 Node.js 24 与 Bun，在 DrawingAI 根目录执行。已导入的本机工作区可直接运行评分。
+原图、标注和模型输出含业务内容，保存在本机且已加入 Git 忽略规则。项目清单和脚本可用于重建。使用 Node.js 24 与 Bun，在 DrawingAI 根目录执行。将 `/path/to/dataset` 换成数据集根目录。已导入的工作区可直接评分。
 
-```powershell
+```sh
 bun install --frozen-lockfile
-$dataset = Read-Host '请输入评测数据集根目录的完整路径'
-bun run eval:import $dataset
+bun run eval:import "/path/to/dataset"
 bun run test
 ```
 
@@ -65,7 +77,7 @@ bun run test
 
 以下命令只读已保存的预测，离线计算分数和生成可双击打开的单文件 HTML。复核页包含页图和预测，请按图纸的保密要求保管。
 
-```powershell
+```sh
 bun run eval:score baseline all
 bun run eval:score final test
 bun run eval:score final all
@@ -78,7 +90,7 @@ bun run eval:review baseline final
 
 以下命令会调用 `.env` 指定的模型。依次传模式、样本范围、实验名、图纸并发数。模式为 `baseline` 或 `agent`，样本范围为 `dev`、`test`、`all` 或 `P01,P03` 等编号。调优版每张图并行发起内容和定位两个请求。
 
-```powershell
+```sh
 bun run eval:run baseline all baseline-new 3
 bun run eval:run agent dev agent-new 2
 bun run eval:score agent-new dev
@@ -96,7 +108,7 @@ bun run eval:review baseline-new agent-new
 
 上面的 `eval:run agent` 只做初次联合解析。若要测量自动审核与纠错的额外成本，请先确认原图、局部裁图、候选字段和提取文字可发送给配置的模型。第一条命令会产生模型费用，第二条只读取本地文件。请使用新的实验名，避免混入不同代码版本的结果。
 
-```powershell
+```sh
 node eval/run-loop.ts loop-new all 4
 node eval/report-loop.ts loop-new final all
 node eval/check-audit.ts loop-new all
@@ -112,9 +124,7 @@ node eval/check-audit.ts loop-new all
 
 ## 在项目里使用
 
-服务端取 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 和 `OPENAI_MODEL_NAME`，最后一项为空时读取 `OPENAI_MODEL`。
-
-1. 按[项目说明](../README.md)运行 `bun run cad:setup` 和 `bun run dev`。首次使用自动读取服务端已配置的 OpenAI 兼容模型。若已保存其他设置，可选择“使用服务端默认配置”并保存。
+1. 按[项目说明](../README.md)运行 `bun run cad:setup` 和 `bun run dev`。在“系统设置 → 视觉模型”填写评测所用的 API 地址、API Key 和模型 ID，测试后保存。
 2. 直接上传 `eval/dwg30/inputs/P01.dwg` 默认走本地 LibreDWG、ezdxf 和 ReportLab 转换。单页且原文件不超过 15 MB 时可带入 DWG 实体，多页或更大文件保持图像解析。
 3. 要复用原评测的页图，同时选择 `P01.dwg` 与 `P01.png`。文件名主干须相同，合计不超过 24 MB。配对上传跳过转换。原有模型分数基于样本提供的 PNG，未计入新渲染器的影响。
 

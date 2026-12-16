@@ -6,7 +6,7 @@
 
 在根目录安装依赖后运行。测试使用 Node.js 测试运行器，`lint` 执行 TypeScript 类型检查。
 
-```powershell
+```sh
 bun run test
 bun run lint
 bun run build
@@ -27,7 +27,15 @@ bun run build
 
 ## 隔离试用环境
 
-在新 PowerShell 终端运行。使用空数据目录和独立端口，避免改动已有图纸库。环境变量只对当前终端及子进程生效。
+在新终端用临时数据目录和独立端口启动，避免改动已有图纸库。
+
+Linux Bash
+
+```bash
+tmpdir=$(mktemp -d) && DRAWINGAI_DATA_DIR="$tmpdir" PORT=3101 bun run dev
+```
+
+PowerShell
 
 ```powershell
 $env:DRAWINGAI_DATA_DIR = Join-Path $env:TEMP ("drawingai-" + [guid]::NewGuid())
@@ -41,7 +49,7 @@ bun run dev
 
 原始图纸和标注不随仓库分发。准备好[本地评测集](../eval/README.md)并在 3001 端口启动服务后，在第二个终端运行以下命令。此检查读取原始 DWG，不读取样本 PNG，也不调用模型。
 
-```powershell
+```sh
 bun run cad:check all 3001 --save
 ```
 

@@ -66,7 +66,7 @@ P05、P15、P21、P22、P25、P30 本轮恢复匹配，无新增失配。P21 的
 
 已有两轮原始结果时执行以下命令，无需联网。
 
-```powershell
+```sh
 node eval/report-loop.ts loop-paired-02 loop-paired-01 all
 node eval/score.ts loop-paired-02 all
 ```

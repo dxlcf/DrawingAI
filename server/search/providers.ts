@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { validateExternalApiUrl, resolveOpenAiConfig } from '../model.ts';
-import type { Channel, SearchModels } from '../../src/types/search.ts';
+import type { Channel, SearchModels, SearchScope } from '../../src/types/search.ts';
 
 export const dimensions = { text: 2560, image: 2048 };
 export function defaults(): SearchModels {
@@ -9,6 +9,19 @@ export function defaults(): SearchModels {
     image: process.env.SEARCH_IMAGE_MODEL || 'qwen3-vl-embedding-2b',
     rerank: process.env.SEARCH_RERANK_MODEL ?? 'qwen3-vl-reranker-2b',
   };
+}
+
+export function connection(models: SearchModels, scope: SearchScope) {
+  const fallback = resolveOpenAiConfig();
+  const shared = models.connections?.shared;
+  const sharedUrl = shared?.baseUrl || fallback.baseUrl;
+  const sharedKey = shared?.keyUrl === sharedUrl && shared.apiKey
+    ? shared.apiKey : sharedUrl === fallback.baseUrl ? fallback.apiKey : '';
+  const local = models.connections?.[scope];
+  const baseUrl = local?.baseUrl || sharedUrl;
+  const apiKey = local?.keyUrl === baseUrl && local.apiKey
+    ? local.apiKey : baseUrl === sharedUrl ? sharedKey : '';
+  return { baseUrl, apiKey };
 }
 
 type Input = string | { image: string; text?: string };
@@ -27,9 +40,10 @@ export class SearchProvider {
     this.models = models;
   }
 
-  async request(endpoint: string, body: object, signal: AbortSignal, background = false) {
-    const { baseUrl, apiKey } = resolveOpenAiConfig();
-    if (!baseUrl || !apiKey) throw new Error('请配置服务端 OPENAI_BASE_URL 和 OPENAI_API_KEY');
+  async request(scope: Channel | 'rerank', body: object, signal: AbortSignal, background = false) {
+    const endpoint = scope === 'rerank' ? 'rerank' : 'embeddings';
+    const { baseUrl, apiKey } = connection(this.models, scope);
+    if (!baseUrl || !apiKey) throw new Error('请配置检索模型的 URL 和 API Key');
     const url = await validateExternalApiUrl(baseUrl);
     url.pathname =
       url.pathname.replace(/\/+$/, '').replace(/\/(chat\/completions|models|embeddings|rerank)$/, '') +
@@ -59,7 +73,7 @@ export class SearchProvider {
   async embed(kind: Channel, input: Input[], signal: AbortSignal, background = false): Promise<number[][]> {
     if (!input.length) return [];
     const data = await this.request(
-      'embeddings',
+      kind,
       { model: this.models[kind], input, encoding_format: 'float' },
       signal,
       background

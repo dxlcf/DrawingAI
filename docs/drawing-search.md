@@ -269,7 +269,7 @@ flowchart TD
 
 可以在项目根目录单独运行这个合成测试。它检查第 2 至 4 轮的请求是否真正携带前面的工具结果，不访问真实模型。
 
-```powershell
+```sh
 node --import tsx --test --test-name-pattern "Agent 核对引用" eval/search.test.ts
 ```
 

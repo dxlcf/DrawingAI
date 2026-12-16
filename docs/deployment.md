@@ -24,14 +24,16 @@
 
 安装依赖后在项目根目录运行以下命令。Express 在生产模式下提供 `dist/` 中的前端资源。后端直接运行 TypeScript 并引用 `src/lib/` 下的共享代码，部署时请保留项目源码、依赖、Python 环境和构建产物。
 
-```powershell
+```sh
 bun run build
-$env:NODE_ENV = "production"
-$env:PORT = "3001"
-bun run start
 ```
 
-在同一终端切回开发模式时，先执行 `$env:NODE_ENV = "development"`。
+按终端选择一条启动命令。
+
+- Linux Bash：`NODE_ENV=production PORT=3001 bun run start`
+- PowerShell：`$env:NODE_ENV='production'; $env:PORT='3001'; bun run start`
+
+在同一 PowerShell 窗口切回开发模式时，先执行 `$env:NODE_ENV = "development"`。
 
 ### 发布修改版本
 
@@ -41,7 +43,7 @@ bun run start
 
 ## CAD 环境与中文字体
 
-`cad:setup` 在项目的 `.venv` 中安装 Python 3.13 和锁定版本的绘图依赖，随后测试中文字体。Windows 默认查找系统字体目录的 `NotoSansSC-VF.ttf`。Linux 可在 `/usr/local/share/fonts/` 放置 `NotoSansSC-Regular.ttf`。也可在终端设置 `$env:DWG_FONT_PATH` 指向本机 Noto Sans SC 的 TTF 文件，执行安装并在同一环境启动。服务运行时也支持从 `.env` 读取该路径。
+`cad:setup` 在项目的 `.venv` 中安装 Python 3.13 和锁定版本的绘图依赖，随后测试中文字体。Windows 默认查找系统字体目录的 `NotoSansSC-VF.ttf`。Linux 可在 `/usr/local/share/fonts/` 放置 `NotoSansSC-Regular.ttf`。也可在终端设置 环境变量 `DWG_FONT_PATH` 指向本机 Noto Sans SC 的 TTF 文件，执行安装并在同一环境启动。服务运行时也支持从 `.env` 读取该路径。
 
 ## 模型配置
 
@@ -49,7 +51,11 @@ bun run start
 
 “原始 DWG”使用浏览器 WebGL 2 和 WebAssembly。首次打开时从同一服务加载 `/cad.html`、`/cad/` 下的 Worker、WASM 和中文字体。反向代理需转发这些路径，保留运行时的 MLightCAD 包。Windows 优先使用 Noto Sans SC 常规 OTF，再查找可变 TTF。Linux 使用上文的 Noto Sans SC 字体路径。没有合适的系统字体时，设置 `DWG_VIEWER_FONT_PATH` 后重启服务。该文件会完整提供给能访问服务的浏览器，请使用允许分发的字体。`DWG_FONT_PATH` 仅用于服务端 PDF 生成。
 
-预览不调用模型。首次使用且服务端已设置 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 和 `OPENAI_MODEL_NAME` 或 `OPENAI_MODEL` 时，会自动使用服务端的 OpenAI 兼容模型。已有浏览器设置优先，可在系统设置选择“使用服务端默认配置”并保存。解析时模型接收图像和提取的文字，原始 DWG 由本地解析进程读取。配对解析需要 OpenAI 兼容接口，两个文件合计不超过 24 MB。
+预览不调用模型。
+
+在“系统设置 → 视觉模型”填写你所用服务的 API 地址、API Key 和模型 ID，测试后保存。配置保存在当前浏览器中。部署者也可通过环境变量 `OPENAI_BASE_URL`、`OPENAI_API_KEY` 和 `OPENAI_MODEL_NAME`（或 `OPENAI_MODEL`）提供连接信息，浏览器填写的值优先。
+
+解析时模型接收图像和提取的文字，原始 DWG 由本地解析进程读取。配对解析需要 OpenAI 兼容接口，两个文件合计不超过 24 MB。
 
 ### 发现视觉模型
 
@@ -61,14 +67,14 @@ bun run start
 
 使用本地 Qdrant 时，在仓库根目录运行以下命令。随后按[检索接口示例](api.md#图纸检索)核对连接与项目索引状态。
 
-```powershell
+```sh
 docker compose up -d qdrant
 docker compose ps qdrant
 ```
 
 SQLite 保存图纸、证据、索引任务和 FTS5 全文索引。Qdrant 默认仅在 `127.0.0.1:6333` 提供服务，向量保存在 Compose 命名卷 `qdrant_data` 中。可通过 `QDRANT_URL` 和 `QDRANT_API_KEY` 连接远程服务。Qdrant 离线时仍可用工程条件和 BM25 查询。
 
-默认项目自动索引已解析的图纸，其他项目在“图纸检索”右上角启用。后台使用服务端 `OPENAI_BASE_URL` 和 `OPENAI_API_KEY` 发送文本片段及高清整页图，可能产生模型费用。可在“系统设置 → 检索模型”检测或更换嵌入和重排模型。更换嵌入模型会重建对应通道的向量。问答沿用配置的推理模型。
+默认项目自动索引已解析的图纸，其他项目在“图纸检索”右上角启用。在“系统设置 → 检索模型”填写共用 API 地址和密钥，按需单独配置各模型并测试。后台会向嵌入模型发送文本片段及高清整页图，可能产生模型费用。自定义检索密钥明文存入服务端 SQLite，请限制设置接口、数据库和备份的访问权限。更换嵌入模型会重建对应通道的向量。问答沿用配置的推理模型。
 
 点击右上角的索引状态可查看覆盖率和失败记录、暂停、恢复、重试或重建。备份时保留 SQLite 数据目录及 Qdrant 卷，若仅恢复 SQLite，后端会重新构建缺失的向量。具体分块、查询和证据处理见[图纸检索方法](drawing-search.md)。
 
@@ -87,6 +93,6 @@ SQLite 保存图纸、证据、索引任务和 FTS5 全文索引。Qdrant 默认
 | --- | --- |
 | 首页无法打开 | 查看终端输出的实际端口。生产模式还需确认已生成 `dist/index.html` |
 | CAD 自检失败 | 查看 `/api/convert/health` 返回的 `error`，检查 Python 环境与字体路径，再运行 `bun run cad:setup` |
-| 改了模型但解析仍请求旧地址 | 检查浏览器保存的模型设置，切回“使用服务端默认配置”并保存 |
+| 改了模型但解析仍请求旧地址 | 在“系统设置 → 视觉模型”核对 API 地址、密钥和模型 ID，保存后重新提交解析 |
 | 能按图号搜索，找不到相似图 | 检查 Qdrant 连接、图像模型、当前项目是否启用索引以及失败记录 |
 | 移动项目目录后图纸库为空 | 停止新服务，核对原始数据目录及 `DRAWINGAI_DATA_DIR`，确认同一目录仅由一个进程使用 |
