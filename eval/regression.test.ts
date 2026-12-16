@@ -186,6 +186,8 @@ test('版面按大类一对一匹配，边界框不能重复使用', () => {
   const b: LayoutRegion = { ...a, region_type: '明细栏', box_2d: [0, 0, 50, 100] };
   assert.equal(iou(a.box_2d, b.box_2d), 0.5);
   assert.equal(layout([a, b], [a]).hit, 1);
+  assert.equal(layout([a], [b]).hit, 1);
+  assert.equal(layout([a], [b], 0.75).hit, 0);
   assert.equal(layout([a], [{ ...a, region_type: '视图区' }]).hit, 0);
   assert.equal(layout([a, b], [a, { ...a, box_2d: [50, 0, 100, 100] }]).hit, 2);
 });

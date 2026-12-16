@@ -4,7 +4,23 @@
 
 离线逐图复核页面由本地评测生成，示例路径为 `runs/final/review.html`。
 
-每个样本有一张原始 DWG 和一张同页 PNG，长边 2400 像素。默认的 `dwg30` 使用原数据集提供的页图。新版链路在本机读取 DWG 实体，同时让模型看 PNG。评测覆盖提取和结构化，不检验 DWG 转图片的质量。
+每个样本有一张原始 DWG 和一张同页 PNG，长边 2400 像素。默认的 `dwg30` 使用原数据集提供的页图。新版链路在本机读取 DWG 实体，同时让模型看 PNG。使用配对 PNG 的常规评测覆盖提取和结构化。下面的渲染对照单独评估从 DWG 生成页图对解析的影响。
+
+## DWG 渲染对照
+
+[实验报告](RENDER_REPORT.md)比较后台 PDF 与原始 DWG 的简化二维视图。使用 Node.js 24、项目的 CAD 环境和本地 Chromium。以下示例将浏览器依赖装到隔离目录。compare-render 和 render-layout 会把页图或裁图发送给已配置的模型，联合解析还会发送 CAD 文字。使用有权限的模型和样本，按顺序执行。换代码或配置时使用新的实验名。
+
+```powershell
+$tools = Join-Path $env:TEMP 'drawingai-render-tools'
+npm install --prefix $tools playwright-core@1.65.2
+$env:NODE_PATH = Join-Path $tools 'node_modules'
+node "$tools/node_modules/playwright-core/cli.js" install chromium
+node eval/compare-render.mjs render-new all 5
+node eval/render-layout.mjs render-new all 3
+node eval/report-render.mjs render-new all
+```
+
+[联合解析脚本](compare-render.mjs)从原件生成两种同尺寸 PNG 并分别调用 `analyzeDwg`。[视觉定位脚本](render-layout.mjs)校验彩色图可逐字节复现，再额外生成同源白底黑线图，三组独立调用 `locate`。[评分脚本](report-render.mjs)仅读取本地结果，在实验目录生成 `scores-all.json` 与 `scores-all.csv`，也可用 `dev` 或 `test` 替换最后的 `all`。原图、标签和逐图输出不提交。
 
 ## 切换到新样本
 

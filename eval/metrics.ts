@@ -47,7 +47,7 @@ export function iou(a: Box2D, b: Box2D) {
   ]);
   return overlap / (area(a) + area(b) - overlap || 1);
 }
-function kind(r: LayoutRegion) {
+export function kind(r: LayoutRegion) {
   return r.region_type === '视图区'
     ? 'view'
     : ['标题栏', '明细栏', '工程附表'].includes(r.region_type)
@@ -55,9 +55,9 @@ function kind(r: LayoutRegion) {
       : 'note';
 }
 // Maximum one-to-one matching at a fixed IoU threshold.
-export function layout(gold: LayoutRegion[], pred: LayoutRegion[]): Counts {
+export function layout(gold: LayoutRegion[], pred: LayoutRegion[], threshold = 0.5): Counts {
   const adj = gold.map((g) =>
-    pred.flatMap((p, j) => (kind(g) === kind(p) && iou(g.box_2d, p.box_2d) >= 0.5 ? [j] : []))
+    pred.flatMap((p, j) => (kind(g) === kind(p) && iou(g.box_2d, p.box_2d) >= threshold ? [j] : []))
   );
   const matched = new Map<number, number>();
   function assign(i: number, used: Set<number>): boolean {

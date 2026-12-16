@@ -18,5 +18,5 @@
 - [系统架构](architecture.md)说明各模块的职责和数据边界。
 - [图纸解析](drawing-parsing.md)说明初次提取、[局部取证与纠错循环](drawing-parsing.md#局部取证与纠错循环)和整页复验。
 - [图纸检索](drawing-search.md)说明普通搜索与[问答工具循环](drawing-search.md#原生工具循环)的区别，附[逐轮调用示例](drawing-search.md#逐轮示例)。
-- [开发验证](testing.md)用于日常回归。[评测说明](../eval/README.md)和[实验报告](../eval/REPORT.md)记录模型对比方法和结果边界。
+- [开发验证](testing.md)用于日常回归。[评测说明](../eval/README.md)、[模型实验](../eval/REPORT.md)和[DWG 渲染对照](../eval/RENDER_REPORT.md)记录评测方法和结果边界。
 - 使用编码代理时参阅[仓库指南](../AGENTS.md)。
