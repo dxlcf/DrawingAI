@@ -2,7 +2,7 @@ import { DrawingSheetImage, DrawingViewSwitch } from './DrawingDisplay';
 import { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight, CheckCircle2, Download, Eye, FileScan, Files, FolderOpen, FolderTree, HardDrive,
-  Loader2, Search, Trash2, Upload, X,
+  ListChecks, Loader2, Search, Trash2, Upload, X,
 } from 'lucide-react';
 import type { DrawingRecord } from '../types/drawing';
 import type { ChatSettings } from './AiChatPanel';
@@ -64,6 +64,8 @@ export function DrawingManagementView({ drawings, results, session, onQueue, onS
   const [preview, setPreview] = useState<DrawingRecord>();
   const [dragging, setDragging] = useState(false);
   const [moving, setMoving] = useState(false);
+  const deleteDialog = useRef<HTMLDialogElement>(null);
+  const [deleteProgress, setDeleteProgress] = useState('');
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
@@ -72,11 +74,11 @@ export function DrawingManagementView({ drawings, results, session, onQueue, onS
   const [uploadProgress, setUploadProgress] = useState('');
 
   useEffect(() => {
-    if (!uploading) return;
+    if (!uploading && !deleteProgress) return;
     const warn = (event: BeforeUnloadEvent) => event.preventDefault();
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [uploading]);
+  }, [uploading, !!deleteProgress]);
 
   async function upload(files: File[]) {
     if (!files.length || uploading || session.saving) return;
@@ -163,6 +165,34 @@ export function DrawingManagementView({ drawings, results, session, onQueue, onS
   });
   const selectable = filtered.filter((d) => !session.locked(d.id));
   const selected = selectable.filter((d) => selection.has(d.id));
+  async function removeSelected() {
+    const total = selected.length;
+    if (!total || deleteProgress || !window.confirm(
+      '确定从「' + store.current?.name + '」删除选中的 ' + total + ' 份图纸？原件、解析结果和人工校对记录将一并删除，无法撤销。',
+    )) return;
+    setError('');
+    setNotice('');
+    deleteDialog.current?.showModal();
+    const failures: string[] = [];
+    const removed: DrawingRecord[] = [];
+    try {
+      for (const [index, record] of selected.entries()) {
+        setDeleteProgress((index + 1) + ' / ' + total);
+        try {
+          await onDelete(record.id);
+          removed.push(record);
+        } catch (err) {
+          failures.push((record.relativePath || record.fileName) + ' · ' + storageError(err));
+        }
+      }
+      toggleSelection(removed, false);
+      setNotice('已删除 ' + removed.length + ' 份图纸');
+      if (failures.length) setError(failures.length + ' 份删除失败：' + failures.join(' / '));
+    } finally {
+      deleteDialog.current?.close();
+      setDeleteProgress('');
+    }
+  }
   const allChecked = !!selectable.length && selected.length === selectable.length;
   const assemblyIds = selected.filter(d => hasResult(d) && d.extraction.bom_items.length).map(d => d.id);
   async function move(to: string) {
@@ -287,6 +317,12 @@ export function DrawingManagementView({ drawings, results, session, onQueue, onS
         setDragging(false);
         void upload(Array.from(event.dataTransfer.files));
       }}>
+      <dialog ref={deleteDialog} onCancel={event => event.preventDefault()}
+        className="m-auto rounded-lg bg-white p-5 text-sm shadow-xl backdrop:bg-slate-900/30">
+        <div role="status" className="flex items-center gap-2">
+          <Loader2 className="size-4 animate-spin" />正在删除图纸 {deleteProgress}
+        </div>
+      </dialog>
       <input type="file" ref={fileInput} multiple className="hidden" aria-label="选择图纸文件"
         accept={acceptedExtensions} onChange={pickFiles} />
       <input type="file" ref={folderInput} multiple className="hidden" aria-label="选择图纸文件夹"
@@ -349,9 +385,31 @@ export function DrawingManagementView({ drawings, results, session, onQueue, onS
                 <option key={key} value={key}>{statusGroups[key as keyof typeof statusGroups]}（{count}）</option>
               ))}
             </select>
-            <div className="ml-auto flex flex-wrap items-center gap-3">
-              {selected.length > 0 && store.projects.length > 1 && (
-                <select className="library-input max-w-44" value="" aria-label="移动到项目"
+            <div className="ml-auto flex items-center gap-3">
+              {session.batch.length > 0 && (
+                <button className="action-secondary" onClick={() => onQueue()}>
+                  <ListChecks className="size-4" />
+                  {session.active.size || session.waiting.size ? '查看队列 · ' + (session.waiting.size + session.active.size) : '查看本次任务'}
+                </button>
+              )}
+              <DrawingViewSwitch label="图纸视图" grid={grid} setGrid={setGrid} />
+            </div>
+          </div>
+
+          {selected.length > 0 && (
+            <div role="group" aria-label="批量操作" className="grid grid-cols-2 items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 sm:flex sm:flex-wrap">
+              <div className="col-span-2 mr-auto flex items-center gap-3 text-xs">
+                <span className="font-medium text-blue-800">已选 {selected.length} 份</span>
+                <button className="flex items-center gap-1 py-1 text-slate-600 hover:text-blue-700" onClick={() => setSelection(new Set())}>
+                  <X className="size-3.5" />清空选择
+                </button>
+              </div>
+              <button className="action-secondary !border-red-200 !text-red-700 hover:!bg-red-50"
+                disabled={moving || uploading || session.saving || !!deleteProgress} onClick={() => void removeSelected()}>
+                <Trash2 className="size-4" />批量删除
+              </button>
+              {store.projects.length > 1 && (
+                <select className="library-input min-w-0 sm:max-w-44" value="" aria-label="移动到项目"
                   disabled={moving || uploading || session.saving} onChange={e => void move(e.target.value)}>
                   <option value="" disabled>{moving ? '正在移动…' : '移动到项目…'}</option>
                   {store.projects.filter(p => p.id !== store.id).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
@@ -360,26 +418,15 @@ export function DrawingManagementView({ drawings, results, session, onQueue, onS
               {!store.legacy && assemblyIds.length > 0 && <button className="action-secondary" onClick={() => setTab('bom')}>
                 <FolderTree className="size-4" />构建 BOM ({assemblyIds.length})
               </button>}
-              {selected.length > 0 && (
-                <button className="text-xs text-slate-500 hover:text-blue-700" onClick={() => setSelection(new Set())}>
-                  清空选择
-                </button>
-              )}
-              {session.batch.length > 0 && (
-                <button className="text-xs font-medium text-blue-700" onClick={() => onQueue()}>
-                  {session.active.size || session.waiting.size ? '查看队列 · ' + (session.waiting.size + session.active.size) : '查看本次任务'}
-                </button>
-              )}
-              <button className={selected.length ? 'action-primary' : 'action-secondary'}
-                disabled={!selected.length || session.saving || uploading}
+              <button className="action-primary"
+                disabled={session.saving || uploading}
                 onClick={async () => {
                   if (await onQueue(selected)) setSelection(new Set());
                 }}>
-                <FileScan className="size-4" />批量解析{selected.length ? ' (' + selected.length + ')' : ''}
+                <FileScan className="size-4" />批量解析
               </button>
-              <DrawingViewSwitch label="图纸视图" grid={grid} setGrid={setGrid} />
             </div>
-          </div>
+          )}
 
           {session.error && (
             <div role="alert" className="flex justify-between gap-2 rounded border border-red-200 bg-red-50 p-2 text-xs text-red-800">
