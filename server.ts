@@ -7,7 +7,7 @@ import { type AnalysisInput } from './server/prepare.ts';
 import { analyzeBaseline } from './server/extraction.ts';
 import { analyzeDwg } from './server/agent.ts';
 import { auditDrawing } from './server/drawingAudit.ts';
-import { CadError, checkCad, convertDwg, parseDwg, viewDwg } from './server/cad.ts';
+import { CadError, checkCad, detectSheets, convertDwg, parseDwg, viewDwg } from './server/cad.ts';
 import { Progress } from './server/progress.ts';
 import { discoverModels, testVision } from './server/discovery.ts';
 import { resolveOpenAiConfig, ModelError, type CustomLlmConfig } from './server/model.ts';
@@ -55,7 +55,7 @@ async function analyzeDrawing(input: AnalysisInput, progress: Progress) {
     ? await progress.run(
         'entities',
         '提取原始文字、尺寸与明细栏',
-        () => parseDwg(Buffer.from(dwgBase64, 'base64'), progress.signal),
+        () => parseDwg(Buffer.from(dwgBase64, 'base64'), progress.signal, input.frameKey),
         (p) => ({
           detail: `${p.texts.length} 条文字 · ${p.dimensions.length} 个尺寸 · ${p.bom.length} 行明细`,
           output: [
@@ -220,6 +220,17 @@ async function startServer() {
     }
   });
 
+  app.post('/api/convert/dwg-sheets', receiveDwg, async (req, res) => {
+    const controller = new AbortController();
+    res.once('close', () => controller.abort());
+    try {
+      res.json({ sheets: await detectSheets(req.file!.buffer, controller.signal) });
+    } catch (err) {
+      const { status, message } = formatApiError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
   // Never serve drawing-supplied markup as an active SVG document.
   app.post('/api/convert/dwg-view', receiveDwg, async (req, res) => {
     const controller = new AbortController();
@@ -234,7 +245,7 @@ async function startServer() {
 
   app.post('/api/convert/dwg-to-json', receiveDwg, async (req, res) => {
     try {
-      res.json(await parseDwg(req.file!.buffer));
+      res.json(await parseDwg(req.file!.buffer, undefined, req.query.frame === undefined ? undefined : String(req.query.frame)));
     } catch (err) {
       const { status, message } = formatApiError(err);
       res.status(status).json({ error: message });
@@ -245,7 +256,7 @@ async function startServer() {
     const progress = new Progress(req, res);
     try {
       const file = req.file!;
-      const pdf = await convertDwg(file.buffer, progress);
+      const pdf = await convertDwg(file.buffer, progress, req.query.frame === undefined ? undefined : String(req.query.frame));
       if (progress.streaming) progress.finish({ type: 'pdf', base64: pdf.toString('base64') });
       else res.type('application/pdf').set('Content-Disposition', 'inline; filename="converted.pdf"').send(pdf);
     } catch (err) {

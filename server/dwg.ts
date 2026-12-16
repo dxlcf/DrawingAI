@@ -12,7 +12,7 @@ import {
   type DwgDimensionEntityCommon,
   type DwgLWPolylineEntity,
 } from '@mlightcad/libredwg-web';
-import { drawingSheet } from '../src/lib/drawingSheet.ts';
+import { drawingSheets, frameKey, type SheetChoice, type SheetFrame } from '../src/lib/drawingSheet.ts';
 export { borderFrame } from '../src/lib/drawingSheet.ts';
 import type { Box2D } from '../src/types/drawing.ts';
 import { pad, union, validBox } from '../src/lib/pageGeometry.ts';
@@ -48,8 +48,50 @@ async function decodeDwg(data: Uint8Array) {
   }
 }
 
-export async function readDwg(data: Uint8Array) {
-  return pageFromDatabase(await decodeDwg(data));
+export async function readDwg(data: Uint8Array, key?: string) {
+  const db = await decodeDwg(data);
+  return pageFromDatabase(db, frame(db, key));
+}
+
+const partColumns = ['序号', '代号', '名称', '材料', '数量', '单重', '规格', '备注'];
+const titleTags: Record<string, string> = {
+  'GEN-TITLE-DES1': '图名',
+  'GEN-TITLE-NR': '图号栏',
+  'GEN-TITLE-MAT1': '材料栏',
+  'GEN-TITLE-SCA': '比例',
+  'GEN-TITLE-DAT': '日期',
+  'GEN-TITLE-NUMBER': '数量',
+  名称: '图名',
+  '材料/部件': '材料栏',
+};
+
+export async function listDwgSheets(data: Uint8Array): Promise<SheetChoice[]> {
+  const db = await decodeDwg(data);
+  // Only title attributes are needed here. Avoid rebuilding dimensions, tables
+  // and block lookups for every candidate during bulk uploads.
+  const hidden = new Set(db.tables.LAYER.entries.filter(l => l.off || l.frozen).map(l => l.name));
+  const rows = new Set(db.entities.flatMap(e =>
+    e.type === 'ATTRIB' && /^(序号|管口符号|1GENST)$/.test((e as DwgAttribEntity).tag.split('{')[0])
+      ? [e.ownerBlockRecordSoftId] : []));
+  const labels = db.entities.flatMap(e => {
+    if (e.type !== 'ATTRIB' || e.isVisible === false || hidden.has(e.layer)) return [];
+    const a = e as DwgAttribEntity;
+    const tag = a.tag.split('{')[0];
+    if (tag === '名称' && rows.has(e.ownerBlockRecordSoftId)) return [];
+    const field = titleTags[tag];
+    if (a.flags & 1 || (field !== '图名' && field !== '图号栏')) return [];
+    const t = a.text;
+    const point = ((t.halign || t.valign) && t.endPoint) || t.startPoint;
+    return [{ point, field, tag, text: cadText(t.text || '') }];
+  });
+  return drawingSheets(db).map(f => {
+    const title: Record<string, string> = {};
+    for (const label of labels) {
+      if (label.text && inside(label.point, f) && (label.tag !== '名称' || !title[label.field]))
+        title[label.field] = label.text;
+    }
+    return { ...f, key: frameKey(f), number: title['图号栏'] || '', name: title['图名'] || '' };
+  });
 }
 
 // Render model-space entities directly, independently of DXF export and the PDF renderer.
@@ -110,9 +152,9 @@ export async function dwgView(data: Uint8Array) {
     .replace(/<text [^>]+>DwgLabel(\d+)<\/text>/g, (_, index) => labels[Number(index)]);
 }
 
-export async function plotData(data: Uint8Array) {
+export async function plotData(data: Uint8Array, key?: string) {
   const db = await decodeDwg(data);
-  const bounds = frame(db);
+  const bounds = frame(db, key);
   // LibreDWG omits the measured MTEXT extents (DXF 42/43) on export.
   const extents: Record<string, number[]> = {};
   for (const entity of db.entities) {
@@ -142,8 +184,10 @@ export function cadText(raw: string) {
     .trim();
 }
 
-function frame(db: DwgDatabase) {
-  const sheet = drawingSheet(db);
+function frame(db: DwgDatabase, key?: string) {
+  const frames = drawingSheets(db);
+  const sheet = key === undefined ? frames[0] : frames.find(f => frameKey(f) === key);
+  if (key !== undefined && !sheet) throw new Error('未找到对应图框');
   if (sheet) return sheet;
   const origin = db.header.EXTMIN,
     end = db.header.EXTMAX;
@@ -172,8 +216,12 @@ export function mtextBox(
   if (validBox(box)) return box;
 }
 
-function pageFromDatabase(db: DwgDatabase): CadPage {
-  const { origin, w, h, sheet } = frame(db);
+function inside(p: Point, { origin, w, h }: SheetFrame) {
+  return p.x >= origin.x && p.x <= origin.x + w && p.y >= origin.y && p.y <= origin.y + h;
+}
+
+export function pageFromDatabase(db: DwgDatabase, bounds: SheetFrame): CadPage {
+  const { origin, w, h, sheet } = bounds;
   const hidden = new Set(db.tables.LAYER.entries.filter((l) => l.off || l.frozen).map((l) => l.name));
   const blocks = new Map(db.tables.BLOCK_RECORD.entries.map((b) => [b.name, b]));
   const insertNames = new Map(
@@ -185,6 +233,7 @@ function pageFromDatabase(db: DwgDatabase): CadPage {
   const groups = new Map<string, Mark[]>();
   const seen = new Set<string>();
   function mark(p: Point, raw: string, target: Mark[], tag?: string, block?: string, left?: boolean) {
+    if (!inside(p, bounds)) return;
     const x = Math.round((1000 * (p.x - origin.x)) / w);
     const y = Math.round(1000 * (1 - (p.y - origin.y) / h));
     const text = cadText(raw || '');
@@ -238,16 +287,6 @@ function pageFromDatabase(db: DwgDatabase): CadPage {
   const bom: PartsRow[] = [],
     ports: string[][] = [],
     portCells: Mark[][] = [];
-  const titleTags: Record<string, string> = {
-    'GEN-TITLE-DES1': '图名',
-    'GEN-TITLE-NR': '图号栏',
-    'GEN-TITLE-MAT1': '材料栏',
-    'GEN-TITLE-SCA': '比例',
-    'GEN-TITLE-DAT': '日期',
-    'GEN-TITLE-NUMBER': '数量',
-    名称: '图名',
-    '材料/部件': '材料栏',
-  };
   for (const entries of [...groups.values()].filter((g) => g.length).sort((a, b) => a[0].y - b[0].y)) {
     const cells = new Map(entries.map((t) => [t.tag, t.text]));
     const read = (key: string) => cells.get(key) || '';
@@ -262,10 +301,12 @@ function pageFromDatabase(db: DwgDatabase): CadPage {
     ) {
       portCells.push(entries);
       ports.push(['管口符号', '代号', '名称', '数量', '材料', '单件', '总计', '备注'].map(read));
+    } else if (read('序号') && read('名称') && read('数量') && (cells.has('代号') || cells.has('材料'))) {
+      bom.push(partColumns.map(read) as PartsRow);
     } else {
       for (const t of entries) {
         const key = titleTags[t.tag!];
-        if (key) title[key] = t.text;
+        if (key && (t.tag !== '名称' || !title[key])) title[key] = t.text;
         else if (!t.tag?.includes('GEN-TITLE-')) texts.push(t);
       }
     }
@@ -374,7 +415,7 @@ export function alignMergedCells(rows: string[][], cells: Mark[][], rectangles: 
 export function looseParts(texts: Mark[]) {
   const used = new Set<Mark>();
   const rows: PartsRow[] = [];
-  const keys = ['序号', '代号', '名称', '材料', '数量', '单重', '规格', '备注'];
+  const keys = partColumns;
   for (const seq of texts.filter((t) => t.text === '序号')) {
     const heads = texts
       .filter((t) => Math.abs(t.y - seq.y) <= 3 && keys.concat('总重').includes(t.text))

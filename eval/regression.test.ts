@@ -4,12 +4,50 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createEmptyExtraction, type LayoutRegion } from '../src/types/drawing.ts';
 import { clauses, assemble } from '../server/agent.ts';
-import { alignMergedCells, borderFrame, cadText, looseParts, portSchedule, type CadPage } from '../server/dwg.ts';
+import { pageFromDatabase, alignMergedCells, borderFrame, cadText, looseParts, portSchedule, type CadPage } from '../server/dwg.ts';
 import { resolveOpenAiConfig } from '../server/model.ts';
 import { compare, iou, layout, measure, norm, type Label } from './metrics.ts';
 import { root, samples, verified } from './dataset.ts';
-import { sheetPdfOptions } from '../src/lib/drawingSheet.ts';
+import { drawingSheets, frameKey, sheetPdfOptions } from '../src/lib/drawingSheet.ts';
 import { fitChineseLabel, fitMTextHeight } from '../src/lib/cadTextFit.ts';
+
+test('DWG 同号多图框按位置独立识别，混合图框去重且排除隐藏图层', () => {
+  const insert = (x: number, layer = '0') => ({
+    type: 'INSERT', name: 'PRT-GB-A4', insertionPoint: { x, y: 0 }, xScale: 1, yScale: 1, layer,
+  });
+  const rect = (x: number, y: number, w: number, h: number) => ({
+    type: 'LWPOLYLINE', vertices: [{ x, y }, { x: x+w, y }, { x: x+w, y: y+h }, { x, y: y+h }],
+  });
+  const attr = (x: number, tag: string, text: string) => ({
+    type: 'ATTRIB', ownerBlockRecordSoftId: (tag.startsWith('GEN-') ? 'title' : 'bom') + x, tag, text: { text, startPoint: { x, y: 20 } },
+  });
+  const db = {
+    tables: { LAYER: { entries: [{ name: 'hidden', off: true }] }, BLOCK_RECORD: { entries: [] } },
+    entities: [
+      insert(0), insert(220), insert(440, 'hidden'), rect(0, 0, 210, 297), rect(25, 5, 180, 287),
+      rect(700, 0, 420, 297), rect(725, 5, 390, 287),
+      ...[100, 320].flatMap((x, i) => [
+        attr(x, 'GEN-TITLE-NR', 'SAME'), attr(x, 'GEN-TITLE-DES1', '图' + i),
+        attr(x, '1GENST', '1'), attr(x, '7GENST', '零件' + i), attr(x, '2GENST', '1'),
+        ...['序号', '代号', '名称', '数量', '材料'].map((tag, n) =>
+          attr(x+10, tag, ['2', 'B', '法兰' + i, '4', '钢'][n])),
+        { type: 'TEXT', startPoint: { x, y: 100 }, text: '标注' + i },
+      ]),
+      { type: 'TEXT', startPoint: { x: 210.01, y: 100 }, text: '框外' },
+    ],
+  } as unknown as Parameters<typeof drawingSheets>[0];
+  const sheets = drawingSheets(db);
+  assert.deepEqual(sheets.map(f => f.sheet), ['A4', 'A4', 'A3']);
+  assert.equal(new Set(sheets.map(frameKey)).size, 3);
+  for (const i of [0, 1]) {
+    const page = pageFromDatabase(db, sheets[i]);
+    assert.equal(page.title['图名'], '图' + i);
+    assert.equal(page.title['图号栏'], 'SAME');
+    assert.deepEqual(page.bom.map(row => row[2]), ['零件' + i, '法兰' + i]);
+    assert.deepEqual(page.bom[1], ['2', 'B', '法兰' + i, '钢', '4', '', '', '']);
+    assert.deepEqual(page.texts.map(t => [t.text, t.x, t.y]), [['标注' + i, 476, 663]]);
+  }
+});
 
 test('MLightCAD 主图使用原图幅，并补偿 PDF 导出器的固定留白', () => {
   const { paper, fitBox } = sheetPdfOptions({ sheet: 'A2', origin: { x: 300, y: -50 }, w: 14850, h: 10500 });

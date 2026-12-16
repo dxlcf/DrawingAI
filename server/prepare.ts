@@ -18,6 +18,7 @@ export interface AnalysisInput {
   imageBase64: string;
   mimeType?: string;
   dwgBase64?: string;
+  frameKey?: string;
   dxfTextContext?: string;
   fileName: string;
   pageNumber: number;
@@ -28,6 +29,7 @@ export type Analyze = (input: AnalysisInput, progress: Progress) => Promise<Draw
 export interface WorkItem {
   input: TaskInput;
   files: string[];
+  readSheet?: () => Buffer;
   settings: AppSettings;
 }
 
@@ -156,7 +158,7 @@ function pageImages(canvas: Canvas, pageCount: number) {
 }
 
 // Only regenerate single-page DWG previews containing undecoded CAD text.
-export async function repairDwgPreview(saved: string, source: Buffer) {
+export async function repairDwgPreview(saved: string, source: Buffer, frameKey?: string) {
   const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
   async function inspect(pdf: Buffer) {
     const task = getDocument({ data: new Uint8Array(pdf), useSystemFonts: true });
@@ -173,7 +175,7 @@ export async function repairDwgPreview(saved: string, source: Buffer) {
   }
   if (!(await inspect(Buffer.from(saved,'base64')))?.escaped) return;
   const progress = new Progress();
-  const pdf = await convertDwg(source, progress);
+  const pdf = await convertDwg(source, progress, frameKey);
   const result = await inspect(pdf);
   if (!result?.text.trim() || result.escaped) throw new Error('转换后的图面文字未通过检查');
   const { canvas, pageCount } = await renderPdf(pdf, 1, 2400, progress.signal);
@@ -184,7 +186,7 @@ export async function prepareDrawing(item: WorkItem, progress: Progress) {
   const { input, files, settings } = item;
   const { format, fileName, paired, page } = input;
   const [source, png] = await progress.run('input', '读取已提交的图纸', async () => {
-    const data = await Promise.all(files.map((path) => readFile(path, { signal: progress.signal })));
+    const data = item.readSheet ? [item.readSheet()] : await Promise.all(files.map((path) => readFile(path, { signal: progress.signal })));
     if (format === 'dwg' && !/^AC10\d{2}$/.test(data[0].toString('latin1', 0, 6))) {
       throw new CadError(400, '无效的 DWG 文件头。');
     }
@@ -198,7 +200,7 @@ export async function prepareDrawing(item: WorkItem, progress: Progress) {
   let dxfTextContext = input.dxfTextContext;
   let dxfTextCount: number | undefined;
   if (format === 'dwg' && !paired) {
-    pdf = await convertDwg(source, progress);
+    pdf = await convertDwg(source, progress, input.frameKey);
   }
   if (format === 'pdf') pdf = source;
   if (format === 'dxf') {
@@ -231,6 +233,7 @@ export async function prepareDrawing(item: WorkItem, progress: Progress) {
   const dwg = format === 'dwg' && rendered.pageCount === 1 && (paired || source.length <= 15 * 1048576);
   const analysis: AnalysisInput = {
     imageBase64: data.imageDataUrl, mimeType: 'image/png', fileName, pageNumber: page,
+    frameKey: input.frameKey,
     dwgBase64: dwg ? source.toString('base64') : undefined,
     dxfTextContext, llmConfig: settings.llm, geometry, renderCrops,
   };

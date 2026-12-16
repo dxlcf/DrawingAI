@@ -13,6 +13,8 @@ export interface TaskInput {
   page: number;
   format: SourceFileFormat | 'preview';
   paired: boolean;
+  frameKey?: string;
+  storedSheet?: boolean;
   dxfTextContext?: string;
 }
 

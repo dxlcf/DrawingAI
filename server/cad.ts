@@ -69,11 +69,12 @@ async function limited<T>(job: () => Promise<T>, waitSignal?: AbortSignal) {
   }
 }
 
-type Replies = { view: string; check: true; parse: CadPage; plot: PlotData };
+type Replies = { sheets: import('../src/lib/drawingSheet.ts').SheetChoice[]; view: string; check: true; parse: CadPage; plot: PlotData };
 function decode<K extends keyof Replies>(
   mode: K,
   input: Uint8Array,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  key?: string
 ): Promise<Replies[K]> {
   return new Promise((resolve, reject) => {
     const child = fork(worker, [mode], {
@@ -93,7 +94,7 @@ function decode<K extends keyof Replies>(
           : new CadError(422, 'LibreDWG 无法读取图纸或确定图幅，请检查文件版本及完整性。')
       )
     );
-    child.send(input);
+    child.send({data: input, key});
   });
 }
 
@@ -135,16 +136,18 @@ function render(plot?: PlotData, signal?: AbortSignal): Promise<Buffer> {
   });
 }
 
+export const detectSheets = (data: Uint8Array, signal: AbortSignal) =>
+  limited(() => decode('sheets', data, signal), signal);
 export const viewDwg = (data: Uint8Array, signal?: AbortSignal) =>
   limited(() => decode('view', data, signal), signal);
-export const parseDwg = (data: Uint8Array, signal?: AbortSignal) =>
-  limited(() => decode('parse', data, signal), signal);
-export const convertDwg = (data: Uint8Array, progress = new Progress()) =>
+export const parseDwg = (data: Uint8Array, signal?: AbortSignal, key?: string) =>
+  limited(() => decode('parse', data, signal, key), signal);
+export const convertDwg = (data: Uint8Array, progress = new Progress(), key?: string) =>
   limited(async () => {
     const plot = await progress.run(
       'decode',
       'LibreDWG 读取图元和图框',
-      () => decode('plot', data, progress.signal),
+      () => decode('plot', data, progress.signal, key),
       (p) => 'LibreDWG · ' + (p.bounds.sheet || '模型空间') + ' · DXF ' + formatBytes(p.dxf.length)
     );
     return progress.run(
