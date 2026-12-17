@@ -63,6 +63,16 @@ bun run cad:setup
 
 从[系统架构](docs/architecture.md)了解数据流，按[开发验证](docs/testing.md)运行测试。提交问题时请附复现步骤、运行环境和脱敏样例，避免上传客户图纸与密钥。
 
+## 致谢
+
+感谢以下开源项目的维护者和贡献者：
+
+- [LibreDWG](https://github.com/LibreDWG/libredwg) 和 [MLightCAD](https://github.com/mlightcad/mlightcad) 让用户可以直接在浏览器中查看 DWG 图纸。
+- [ezdxf](https://github.com/mozman/ezdxf) 和 [ReportLab](https://www.reportlab.com/) 帮助 DrawingAI 将 DXF 图纸转换为 PDF。
+- [PDF.js](https://github.com/mozilla/pdf.js) 让用户可以在校对时缩放 PDF 图纸，查看标注细节。
+
+也感谢所有为 DrawingAI 提供支持的开源社区。更多组件及其许可证见[第三方组件许可索引](THIRD_PARTY_NOTICES.md)。
+
 ## 许可证
 
 DrawingAI 基于 [AGPL-3.0-only](LICENSE) 协议开源。
